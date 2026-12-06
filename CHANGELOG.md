@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Nothing yet.
 
+## [1.0.2] - 2026-12-06
+
+### Changed
+
+- Upgraded Go from 1.27.3 → 1.27.4.
+- Updated direct dependencies: `go-redis/v9` 9.23.0→9.24.1, `grpc` 1.84.0→1.85.0,
+  `testcontainers-go` (and `modules/redis`) 0.44.0→0.45.0.
+- Updated transitive dependencies to latest versions (notably `golang.org/x/*`,
+  OpenTelemetry 1.45→1.48, `moby` client/api, `prometheus/common`, `quic-go`).
+
+## [1.0.1] - 2026-10-25
+
+### Changed
+
+- Moved `grpc` from the development build 1.86.0-dev to the latest stable 1.84.0.
+
 ## [0.1.3] - 2026-10-25
 
 ### Changed
@@ -312,7 +328,9 @@ The following come from the post-implementation review in
 - `TestAggregatePrefixes` was order-dependent and could observe a snapshot
   between an observation's two shard-locked writes (M7).
 
-[Unreleased]: https://github.com/nshekhawat/portcullis/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/nshekhawat/portcullis/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/nshekhawat/portcullis/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/nshekhawat/portcullis/compare/v0.1.3...v1.0.1
 [0.1.3]: https://github.com/nshekhawat/portcullis/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/nshekhawat/portcullis/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/nshekhawat/portcullis/compare/v0.1.0...v0.1.1
