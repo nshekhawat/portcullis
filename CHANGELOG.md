@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Nothing yet.
 
+## [1.0.4] - 2026-12-20
+
+### Changed
+
+- Updated `google.golang.org/grpc` 1.85.0 → 1.86.0.
+- Updated pinned CI/release actions to their current majors (Node 24 runtime):
+  `upload-artifact` v7, `download-artifact` v8 (download digest mismatches now
+  fail the release), `docker/build-push-action` v7, `docker/login-action` v4,
+  `docker/setup-buildx-action` v4, `docker/setup-qemu-action` v4,
+  `softprops/action-gh-release` v3.
+
 ## [1.0.3] - 2026-12-20
 
 ### Security
@@ -340,7 +351,8 @@ The following come from the post-implementation review in
 - `TestAggregatePrefixes` was order-dependent and could observe a snapshot
   between an observation's two shard-locked writes (M7).
 
-[Unreleased]: https://github.com/nshekhawat/portcullis/compare/v1.0.3...HEAD
+[Unreleased]: https://github.com/nshekhawat/portcullis/compare/v1.0.4...HEAD
+[1.0.4]: https://github.com/nshekhawat/portcullis/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/nshekhawat/portcullis/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/nshekhawat/portcullis/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/nshekhawat/portcullis/compare/v0.1.3...v1.0.1
