@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"sort"
 	"sync"
 	"testing"
@@ -26,10 +27,15 @@ import (
 	"github.com/nshekhawat/portcullis/internal/demoupstream"
 	"github.com/nshekhawat/portcullis/internal/detect"
 	"github.com/nshekhawat/portcullis/internal/gateway"
+	"github.com/nshekhawat/portcullis/internal/guard"
+	"github.com/nshekhawat/portcullis/internal/inspect"
 	"github.com/nshekhawat/portcullis/internal/judge"
+	"github.com/nshekhawat/portcullis/internal/judge/onnx"
 	"github.com/nshekhawat/portcullis/internal/judge/rules"
+	"github.com/nshekhawat/portcullis/internal/model"
 	"github.com/nshekhawat/portcullis/internal/policy"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
+	"github.com/nshekhawat/portcullis/internal/scoring"
 	"github.com/nshekhawat/portcullis/internal/signals"
 	"github.com/nshekhawat/portcullis/internal/storage"
 )
@@ -163,6 +169,16 @@ type stack struct {
 	done       chan struct{}
 }
 
+// installedModel loads the request classifier once for the whole run. It is a
+// download, so without one the suite runs on the rules judge alone.
+var installedModel = sync.OnceValues(func() (*model.Classifier, error) {
+	dir := os.Getenv("PORTCULLIS_JUDGMENT_MODEL_DIR")
+	if dir == "" {
+		return nil, nil
+	}
+	return model.Load(model.Options{Dir: dir, Precision: model.PrecisionDefault})
+})
+
 // stackOptions tweaks a stack for a test.
 type stackOptions struct {
 	mode         controller.Mode
@@ -223,7 +239,35 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	}
 	limiter := ratelimiter.NewRateLimiter(store, limiterConfig, nil)
 
-	// 3. The gateway, listening for real so trafficgen can drive it.
+	// 3. Inspection and, when the model is installed, the request classifier.
+	classifier, err := installedModel()
+	if err != nil {
+		t.Fatalf("load the model: %v", err)
+	}
+	var (
+		ctrl    *controller.Controller // assigned below, before any traffic
+		scorer  *scoring.Scorer
+		primary judge.Judge = rules.New()
+	)
+	guardOptions := guard.Options{
+		Inspector: inspect.New(inspect.Options{}),
+		Refuse:    func(string) bool { return ctrl.Mode() == controller.ModeEnforce },
+		OnFinding: func(_ string, _ inspect.Finding, refused bool) {
+			if refused {
+				ctrl.Trigger()
+			}
+		},
+	}
+	if classifier != nil {
+		scorer = scoring.New(scoring.Options{
+			Model: classifier, Threshold: 2, Workers: 1, OnSuspect: func() { ctrl.Trigger() },
+		})
+		t.Cleanup(scorer.Close)
+		guardOptions.Score = scorer.Submit
+		primary = onnx.New(classifier.Version(), scorer.Err)
+	}
+
+	// 4. The gateway, listening for real so trafficgen can drive it.
 	trusted, err := netip.ParsePrefix("127.0.0.1/32")
 	if err != nil {
 		t.Fatalf("parse prefix: %v", err)
@@ -236,6 +280,7 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 		Upstream:          upstream.URL,
 		TrustedProxies:    []netip.Prefix{trusted},
 		Signals:           aggregator,
+		Guard:             guard.New(guardOptions),
 		MaxBodyBytes:      1 << 20,
 		IdentifierHeader:  "X-Forwarded-For",
 		APIKeyHeader:      "X-Portcullis-Key",
@@ -255,8 +300,8 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	}))
 	t.Cleanup(gatewayServer.Close)
 
-	// 4. The judgment plane.
-	switchable := &switchableJudge{active: rules.New(), err: errors.New("judge outage")}
+	// 5. The judgment plane.
+	switchable := &switchableJudge{active: primary, err: errors.New("judge outage")}
 
 	audit := controller.NewAuditRing(2000)
 	openFor := opts.breakerOpenFor
@@ -293,12 +338,17 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 		fallback = nil
 	}
 
-	ctrl := controller.New(controller.Options{
+	var risks func() map[string]float64
+	if scorer != nil {
+		risks = scorer.Risks
+	}
+	ctrl = controller.New(controller.Options{
 		Mode:        opts.mode,
 		Interval:    testCycle,
 		Judge:       switchable,
 		Fallback:    fallback,
 		Timeout:     2 * time.Second,
+		Risks:       risks,
 		Detector:    detector,
 		Aggregator:  aggregator,
 		Tiers:       tiers,

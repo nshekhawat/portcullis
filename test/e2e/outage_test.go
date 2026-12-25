@@ -159,7 +159,7 @@ func TestAuditTrailIsComplete(t *testing.T) {
 
 	rec := records[0]
 	assert.Equal(t, policy.TierBlock, rec.Applied)
-	assert.Equal(t, "rules", rec.Judge, "the rules judge made the call")
+	assert.Equal(t, s.judge.Name(), rec.Judge, "the configured judge made the call")
 	assert.NotEmpty(t, rec.Label)
 	assert.Greater(t, rec.Confidence, 0.0)
 	assert.Contains(t, rec.Evidence, "scanner_paths")
