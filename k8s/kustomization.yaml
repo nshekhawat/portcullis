@@ -19,4 +19,4 @@ labels:
 images:
   - name: portcullis
     newName: ghcr.io/nshekhawat/portcullis
-    newTag: v0.1.0
+    newTag: v2.0.0

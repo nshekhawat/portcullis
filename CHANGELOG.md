@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Planned as 2.0.0. Portcullis now refuses exploit payloads itself and recognizes
+Nothing yet.
+
+## [2.0.0] - 2026-12-25
+
+Portcullis now refuses exploit payloads itself and recognizes
 attackers with a model that runs inside the process. Remote judges are gone.
 
 ### Breaking
@@ -417,7 +421,8 @@ The following come from the post-implementation review in
 - `TestAggregatePrefixes` was order-dependent and could observe a snapshot
   between an observation's two shard-locked writes (M7).
 
-[Unreleased]: https://github.com/nshekhawat/portcullis/compare/v1.0.4...HEAD
+[Unreleased]: https://github.com/nshekhawat/portcullis/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/nshekhawat/portcullis/compare/v1.0.4...v2.0.0
 [1.0.4]: https://github.com/nshekhawat/portcullis/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/nshekhawat/portcullis/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/nshekhawat/portcullis/compare/v1.0.1...v1.0.2

@@ -220,6 +220,7 @@ jobs:
 
             ```bash
             docker run -p 8080:8080 -p 9090:9090 \
+              -v portcullis-model:/var/lib/portcullis/model \
               ghcr.io/${{ github.repository }}:${{ steps.version.outputs.VERSION }}
             ```
 
