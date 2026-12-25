@@ -685,3 +685,26 @@ func writeConfig(t *testing.T, content string) string {
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	return path
 }
+
+func TestModelConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("judgment:\n  judge: rules\n  model: { precision: int8 }\n"), 0o600))
+	t.Setenv("PORTCULLIS_JUDGMENT_MODEL_DIR", "/var/lib/model")
+	t.Setenv("PORTCULLIS_JUDGMENT_MODEL_AUTO_PULL", "true")
+
+	cfg, err := Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, ModelConfig{
+		Dir: "/var/lib/model", Precision: "int8", AutoPull: true, Workers: 1, Threshold: 2,
+	}, cfg.Judgment.Model)
+
+	for name, change := range map[string]func(*ModelConfig){
+		"precision": func(m *ModelConfig) { m.Precision = "fp64" },
+		"workers":   func(m *ModelConfig) { m.Workers = 0 },
+	} {
+		cfg := DefaultConfig()
+		change(&cfg.Judgment.Model)
+		assert.ErrorContains(t, cfg.Validate(), "model."+name)
+	}
+}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nshekhawat/portcullis/internal/inspect"
 	"github.com/nshekhawat/portcullis/internal/judge"
+	"github.com/nshekhawat/portcullis/internal/model"
 	"github.com/nshekhawat/portcullis/internal/policy"
 )
 
@@ -79,11 +80,32 @@ type JudgmentConfig struct {
 	FallbackJudge  string                       `mapstructure:"fallback_judge"`
 	Timeout        time.Duration                `mapstructure:"timeout"`
 	CircuitBreaker CircuitBreakerConfig         `mapstructure:"circuit_breaker"`
+	Model          ModelConfig                  `mapstructure:"model"`
 	Policy         map[string][]PolicyRule      `mapstructure:"policy"`
 	MinConfidence  float64                      `mapstructure:"min_confidence_to_act"`
 	Tiers          map[string]policy.TierConfig `mapstructure:"tiers"`
 	Guardrails     GuardrailsConfig             `mapstructure:"guardrails"`
 	Audit          AuditConfig                  `mapstructure:"audit"`
+}
+
+// ModelConfig configures the local request classifier.
+type ModelConfig struct {
+	// Dir holds the model files. Empty means a directory in the user's cache.
+	Dir string `mapstructure:"dir"`
+	// Precision selects the encoder: "default" or "int8".
+	Precision string `mapstructure:"precision"`
+	// Library is the path of the ONNX Runtime library. Empty means the one in
+	// Dir, or else the one the system finds.
+	Library string `mapstructure:"library"`
+	// AutoPull downloads missing files at startup instead of refusing to start.
+	AutoPull bool `mapstructure:"auto_pull"`
+	// Source is a directory URL that replaces the default download addresses.
+	Source string `mapstructure:"source"`
+	// Workers is how many requests are scored at once, and so how many CPU
+	// cores the model may use.
+	Workers int `mapstructure:"workers"`
+	// Threshold is the score from which a request counts as suspicious.
+	Threshold float64 `mapstructure:"threshold"`
 }
 
 // CircuitBreakerConfig configures the in-house breaker.
@@ -154,6 +176,7 @@ func DefaultJudgmentConfig() JudgmentConfig {
 		FallbackJudge:  JudgeRules,
 		Timeout:        2 * time.Second,
 		CircuitBreaker: CircuitBreakerConfig{Failures: 3, OpenFor: 30 * time.Second},
+		Model:          ModelConfig{Precision: model.PrecisionDefault, Workers: 1, Threshold: 2},
 		Policy:         defaultPolicy(),
 		MinConfidence:  0.6,
 		Tiers: map[string]policy.TierConfig{
@@ -220,6 +243,13 @@ func setPlaneDefaults(v *viper.Viper) {
 	v.SetDefault("judgment.timeout", judgment.Timeout.String())
 	v.SetDefault("judgment.circuit_breaker.failures", judgment.CircuitBreaker.Failures)
 	v.SetDefault("judgment.circuit_breaker.open_for", judgment.CircuitBreaker.OpenFor.String())
+	v.SetDefault("judgment.model.dir", judgment.Model.Dir)
+	v.SetDefault("judgment.model.precision", judgment.Model.Precision)
+	v.SetDefault("judgment.model.library", judgment.Model.Library)
+	v.SetDefault("judgment.model.auto_pull", judgment.Model.AutoPull)
+	v.SetDefault("judgment.model.source", judgment.Model.Source)
+	v.SetDefault("judgment.model.workers", judgment.Model.Workers)
+	v.SetDefault("judgment.model.threshold", judgment.Model.Threshold)
 	v.SetDefault("judgment.min_confidence_to_act", judgment.MinConfidence)
 	v.SetDefault("judgment.guardrails.allowlist", judgment.Guardrails.Allowlist)
 	v.SetDefault("judgment.guardrails.block_min_confidence", judgment.Guardrails.BlockMinConfidence)
@@ -256,6 +286,9 @@ func (c *Config) normalizePlanes() {
 	}
 	if c.Judgment.Timeout == 0 {
 		c.Judgment.Timeout = def.Timeout
+	}
+	if c.Judgment.Model.Precision == "" {
+		c.Judgment.Model.Precision = def.Model.Precision
 	}
 	if c.Judgment.CircuitBreaker.Failures == 0 {
 		c.Judgment.CircuitBreaker = def.CircuitBreaker
@@ -358,6 +391,13 @@ func (c *Config) validatePlanes() error {
 	}
 	if c.Judgment.CircuitBreaker.OpenFor <= 0 {
 		return fmt.Errorf("judgment circuit_breaker.open_for must be positive")
+	}
+	if !model.ValidPrecision(c.Judgment.Model.Precision) {
+		return fmt.Errorf("judgment model.precision %q must be %q or %q",
+			c.Judgment.Model.Precision, model.PrecisionDefault, model.PrecisionInt8)
+	}
+	if c.Judgment.Model.Workers < 1 {
+		return fmt.Errorf("judgment model.workers must be at least 1")
 	}
 	if r := c.Judgment.MinConfidence; r < 0 || r > 1 {
 		return fmt.Errorf("judgment min_confidence_to_act must be in [0, 1]")
