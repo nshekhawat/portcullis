@@ -13,7 +13,7 @@ var (
 	commit  = "none"
 )
 
-const usageText = `portcullis - deterministic rate limiting with a calibrated judgment plane
+const usageText = `portcullis - rate limiting and exploit blocking, with a local model that recognizes attackers
 
 Usage:
   portcullis <command> [flags]

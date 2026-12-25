@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/nshekhawat/portcullis/internal/inspect"
 )
 
 func TestRunModel_Errors(t *testing.T) {
@@ -40,4 +42,17 @@ func TestRunModel_Errors(t *testing.T) {
 		})
 	}
 	assert.NoError(t, runModel([]string{"help"}))
+}
+
+func TestDescribeFinding(t *testing.T) {
+	rules := inspect.New(inspect.Options{})
+	for target, want := range map[string]string{
+		"/search?q=shoes":                   "-",
+		"/.env":                             "secret_file (refused)",
+		"/actuator/env":                     "probe_path",
+		"/item?id=1%20union%20select%201,2": "sqli_union (refused)",
+		"/search?q=I%20wonder%20how%20the%20union%20select%201,2%20works%20in%20SQL": "sqli_union",
+	} {
+		assert.Equal(t, want, describeFinding(rules.Inspect(inspect.Describe("GET", target, ""))), target)
+	}
 }

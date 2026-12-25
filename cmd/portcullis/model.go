@@ -197,11 +197,21 @@ func checkModel(settings *config.ModelConfig, requests []string) error {
 		if err != nil {
 			return err
 		}
-		rule := rules.Inspect(view).Rule
-		if rule == "" {
-			rule = "-"
-		}
-		fmt.Printf("score %5.1f  rule %-16s %5s  %s\n", score, rule, time.Since(started).Round(100*time.Microsecond), request)
+		took := time.Since(started).Round(100 * time.Microsecond)
+		fmt.Printf("score %5.1f  rule %-28s %5s  %s\n", score, describeFinding(rules.Inspect(view)), took, request)
 	}
 	return nil
+}
+
+// describeFinding names the rule a request matched, and says so if that alone
+// gets it refused in enforce mode.
+func describeFinding(f inspect.Finding) string {
+	switch {
+	case f.Rule == "":
+		return "-"
+	case f.Threat.Blockable():
+		return f.Rule + " (refused)"
+	default:
+		return f.Rule
+	}
 }
