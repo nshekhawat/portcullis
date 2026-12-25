@@ -128,7 +128,8 @@ func (s *Selector) Select(windows []signals.IdentityWindow, tiers policy.TierSto
 		}
 
 		base := s.observe(identity, w.RPS(), now)
-		if w.Requests() < int64(s.opts.MinRequests) {
+		certain := conclusive(w, s.opts.HardEvidence)
+		if w.Requests() < int64(s.opts.MinRequests) && !certain {
 			continue
 		}
 		if s.allowlisted(identity) || manualTier(tiers, identity, now) {
@@ -136,7 +137,7 @@ func (s *Selector) Select(windows []signals.IdentityWindow, tiers policy.TierSto
 		}
 
 		c := candidate{score: s.score(w, base), baseline: base.median, index: i}
-		if c.score < s.opts.MinScore {
+		if c.score < s.opts.MinScore && !certain {
 			continue
 		}
 		chosen = keepCandidate(chosen, c, windows, s.opts.MaxSuspects)
@@ -259,6 +260,7 @@ func (s *Selector) score(w *signals.IdentityWindow, base *rpsStat) float64 {
 	score += weights.RouteDiversity * routeDiversityFeature(w.RouteCount())
 	score += weights.LowTimingCV * timingFeature(w)
 	score += weights.ServerErrorLoop * serverErrorLoopFeature(w)
+	score += weights.Exploit * clampFeature(float64(w.Exploits+w.Tools))
 	return score
 }
 

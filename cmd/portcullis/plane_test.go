@@ -1,14 +1,19 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"github.com/nshekhawat/portcullis/internal/config"
+	"github.com/nshekhawat/portcullis/internal/controller"
+	"github.com/nshekhawat/portcullis/internal/policy"
 )
 
 // TestBuildJudge_UnknownNameFails checks that a name config validation would
@@ -63,4 +68,39 @@ func TestBuildGuardrails_ValidEntries(t *testing.T) {
 	assert.Len(t, g.Allowlist, 2, "the CIDR and the bare address both become prefixes")
 	assert.Contains(t, g.Allowlist, netip.MustParsePrefix("10.0.0.0/8"))
 	assert.True(t, g.AllowlistIdentities["service-account"])
+}
+
+// TestBuildGuard_ExemptionsMatchTheGuardrails checks that inline refusals obey
+// the same rules as every other escalation: only in enforce mode, never for an
+// allowlisted identity (G1) or one an operator pinned to normal (G6).
+func TestBuildGuard_ExemptionsMatchTheGuardrails(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Judgment.Guardrails.Allowlist = []string{"10.0.0.0/8", "partner-key"}
+	guardrails, err := buildGuardrails(cfg.Judgment)
+	require.NoError(t, err)
+
+	tiers := policy.NewMemoryStore(nil)
+	require.NoError(t, tiers.Set(t.Context(), "203.0.113.5", policy.TierEntry{
+		Tier: policy.TierNormal, Until: time.Now().Add(time.Hour), Source: "manual",
+	}))
+	require.NoError(t, tiers.Set(t.Context(), "203.0.113.6", policy.TierEntry{
+		Tier: policy.TierWatch, Until: time.Now().Add(time.Hour), Source: "judge:rules",
+	}))
+	ctrl := controller.New(controller.Options{Mode: controller.ModeEnforce})
+	g := buildGuard(cfg, ctrl, &guardrails, tiers, zap.NewNop())
+
+	refused := func(identity string) bool {
+		return g.Inspect(identity, httptest.NewRequest(http.MethodGet, "/.env", nil)).Refused
+	}
+	assert.True(t, refused("203.0.113.4"))
+	assert.True(t, refused("203.0.113.6"), "a judged tier is not an exemption")
+	assert.False(t, refused("10.1.2.3"), "allowlisted range")
+	assert.False(t, refused("partner-key"), "allowlisted identity")
+	assert.False(t, refused("203.0.113.5"), "pinned to normal by an operator")
+
+	require.NoError(t, ctrl.SetMode(controller.ModeShadow))
+	assert.False(t, refused("203.0.113.4"), "shadow mode never refuses")
+
+	cfg.Inspection.Enabled = false
+	assert.Nil(t, buildGuard(cfg, ctrl, &guardrails, tiers, zap.NewNop()))
 }

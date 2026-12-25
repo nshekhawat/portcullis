@@ -167,6 +167,10 @@ func newTestMetrics() *Metrics {
 		TrackedIdentities: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "test", Name: "tracked_identities"}),
 		DetectionCycle:    prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "test", Name: "detection_cycle_seconds"}),
 		SuspectsSelected:  prometheus.NewCounter(prometheus.CounterOpts{Namespace: "test", Name: "suspects_selected_total"}),
+		InspectionFindings: prometheus.NewCounterVec(
+			prometheus.CounterOpts{Namespace: "test", Name: "inspection_findings_total"},
+			[]string{"rule", "action"},
+		),
 	}
 }
 

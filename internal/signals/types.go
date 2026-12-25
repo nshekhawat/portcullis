@@ -41,6 +41,28 @@ func (f UAFamily) String() string {
 	return "other"
 }
 
+// Threat is what deterministic inspection made of one request.
+type Threat uint8
+
+// Threat levels, weakest first.
+const (
+	// ThreatNone means nothing matched.
+	ThreatNone Threat = iota
+	// ThreatProbe is a path that attackers look for but that some applications
+	// legitimately serve. It only means something when the request fails.
+	ThreatProbe
+	// ThreatSuspicious is a value shaped like a payload that also has innocent
+	// readings.
+	ThreatSuspicious
+	// ThreatExploit is an exploit payload.
+	ThreatExploit
+	// ThreatTool is a client that identifies itself as an attack tool.
+	ThreatTool
+)
+
+// Blockable reports whether a request at this level may be refused on its own.
+func (t Threat) Blockable() bool { return t >= ThreatExploit }
+
 // Observation is one request as seen by the data plane.
 type Observation struct {
 	// Identity is the rate-limit identity: an IP, an API key, or an explicit id.
@@ -58,6 +80,8 @@ type Observation struct {
 	UAFamily UAFamily
 	// Allowed reports whether the data plane let the request through.
 	Allowed bool
+	// Threat is what inspection made of the request.
+	Threat Threat
 	// At is when the request was observed.
 	At time.Time
 }
@@ -115,6 +139,12 @@ type IdentityWindow struct {
 	// counts the 401/403 responses among them.
 	AuthAttempts int64
 	AuthFailures int64
+
+	// Requests by inspection result.
+	Probes     int64
+	Suspicious int64
+	Exploits   int64
+	Tools      int64
 
 	// Routes holds up to MaxRoutes distinct route templates, in first-seen order.
 	Routes []string

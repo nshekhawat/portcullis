@@ -254,6 +254,18 @@ func TestConfig_Validate(t *testing.T) {
 			errorMsg:    "judgment.fallback_judge",
 		},
 		{
+			name:        "inspection exempt path without a slash",
+			modifier:    func(c *Config) { c.Inspection.ExemptPaths = []string{"api/snippets"} },
+			expectError: true,
+			errorMsg:    "must start with /",
+		},
+		{
+			name:        "no exploit requests",
+			modifier:    func(c *Config) { c.Detection.HardEvidence.ExploitRequests = 0 },
+			expectError: true,
+			errorMsg:    "exploit_requests",
+		},
+		{
 			name:        "unknown judge",
 			modifier:    func(c *Config) { c.Judgment.Judge = "oracle" },
 			expectError: true,

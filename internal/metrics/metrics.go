@@ -45,6 +45,8 @@ type Metrics struct {
 	TrackedIdentities prometheus.Gauge
 	DetectionCycle    prometheus.Histogram
 	SuspectsSelected  prometheus.Counter
+
+	InspectionFindings *prometheus.CounterVec
 }
 
 // DefaultMetrics is the global metrics instance.
@@ -281,6 +283,15 @@ func NewMetrics(namespace string) *Metrics {
 				Name:      "suspects_selected_total",
 				Help:      "Suspects selected across all detection cycles",
 			},
+		),
+
+		InspectionFindings: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "inspection_findings_total",
+				Help:      "Requests matched by inspection, by rule and by whether they were refused",
+			},
+			[]string{"rule", "action"},
 		),
 	}
 }

@@ -47,10 +47,11 @@ type Config struct {
 	Metrics   MetricsConfig   `mapstructure:"metrics"`
 	Logging   LoggingConfig   `mapstructure:"logging"`
 
-	Gateway   GatewayConfig   `mapstructure:"gateway"`
-	Signals   SignalsConfig   `mapstructure:"signals"`
-	Detection DetectionConfig `mapstructure:"detection"`
-	Judgment  JudgmentConfig  `mapstructure:"judgment"`
+	Gateway    GatewayConfig    `mapstructure:"gateway"`
+	Inspection InspectionConfig `mapstructure:"inspection"`
+	Signals    SignalsConfig    `mapstructure:"signals"`
+	Detection  DetectionConfig  `mapstructure:"detection"`
+	Judgment   JudgmentConfig   `mapstructure:"judgment"`
 
 	// Deprecations names legacy environment variables and retired settings that
 	// were honored while loading. Callers should surface these as warnings.
@@ -240,10 +241,11 @@ func DefaultConfig() *Config {
 			Format: "json",
 			Output: "stdout",
 		},
-		Gateway:   DefaultGatewayConfig(),
-		Signals:   DefaultSignalsConfig(),
-		Detection: DefaultDetectionConfig(),
-		Judgment:  DefaultJudgmentConfig(),
+		Gateway:    DefaultGatewayConfig(),
+		Inspection: DefaultInspectionConfig(),
+		Signals:    DefaultSignalsConfig(),
+		Detection:  DefaultDetectionConfig(),
+		Judgment:   DefaultJudgmentConfig(),
 	}
 }
 

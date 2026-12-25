@@ -95,6 +95,11 @@ gateway:
   max_body_bytes: 1048576
   shutdown_timeout: 30s
 
+inspection:                      # looks for exploit payloads in single requests
+  enabled: true
+  max_body_bytes: 8192           # textual bodies only; -1 leaves bodies alone
+  exempt_paths: []               # path prefixes that legitimately accept code or queries
+
 signals:
   enabled: true
   buffer: 65536                  # channel size; overflow drops (counted)
@@ -111,6 +116,7 @@ detection:
   hard_evidence:
     rps_ceiling: 50              # sustained rps over the window
     auth_fail_ratio: 0.8         # with at least 10 auth attempts
+    exploit_requests: 3          # requests carrying an exploit payload
     scanner_paths_file: ""       # optional override of the built-in list
 
 judgment:

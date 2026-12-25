@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/nshekhawat/portcullis/internal/controller"
+	"github.com/nshekhawat/portcullis/internal/guard"
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/metrics"
 	"github.com/nshekhawat/portcullis/internal/policy"
@@ -82,6 +83,8 @@ type HTTPConfig struct {
 	// Signals receives observations from /v1/check and /v1/report. Optional:
 	// with none configured observations are dropped.
 	Signals signals.Recorder
+	// Guard inspects the requests those calls describe. Optional.
+	Guard *guard.Guard
 	// TierConfigs supplies the default TTL for a tier when a manual entry
 	// omits one.
 	TierConfigs map[policy.Tier]policy.TierConfig
@@ -398,6 +401,7 @@ func (s *HTTPServer) checkHandler(c *gin.Context) {
 	// see it. This is a best-effort handoff and never changes the decision.
 	if req.Attributes != nil {
 		s.observe(observation(
+			s.config.Guard,
 			req.Identifier, req.Resource,
 			req.Attributes.Path, req.Attributes.Method, req.Attributes.UserAgent,
 			0, decision.Allowed,
@@ -568,6 +572,7 @@ func (s *HTTPServer) reportHandler(c *gin.Context) {
 	}
 
 	s.observe(observation(
+		s.config.Guard,
 		req.Identifier, req.Resource, req.Path, req.Method, req.UserAgent,
 		req.Status, true,
 	))

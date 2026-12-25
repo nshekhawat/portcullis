@@ -98,3 +98,19 @@ var (
 	_ controller.Observer = (*ControllerObserver)(nil)
 	_ signals.Observer    = (*SignalsObserver)(nil)
 )
+
+// Inspection actions reported in metrics.
+const (
+	actionRefused  = "refused"
+	actionRecorded = "recorded"
+)
+
+// RecordFinding counts one request matched by inspection. The rule comes from a
+// fixed table, so the label set is bounded.
+func (m *Metrics) RecordFinding(rule string, refused bool) {
+	action := actionRecorded
+	if refused {
+		action = actionRefused
+	}
+	m.InspectionFindings.WithLabelValues(rule, action).Inc()
+}

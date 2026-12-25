@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/nshekhawat/portcullis/internal/inspect"
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/policy"
 )
@@ -33,6 +34,17 @@ var removedJudges = map[string]bool{"typesafe": true, "systemone": true, "openai
 // are ignored, and reported as deprecated so the operator can delete them.
 var removedJudgmentKeys = []string{"judgment.typesafe", "judgment.systemone", "judgment.openai", "judgment.budget"}
 
+// InspectionConfig configures the inspection of single requests. Whether an
+// exploit payload is refused or only recorded follows judgment.mode.
+type InspectionConfig struct {
+	Enabled bool `mapstructure:"enabled"`
+	// MaxBodyBytes caps how much of a textual body is inspected. Negative
+	// disables body inspection.
+	MaxBodyBytes int `mapstructure:"max_body_bytes"`
+	// ExemptPaths are path prefixes that are never inspected.
+	ExemptPaths []string `mapstructure:"exempt_paths"`
+}
+
 // SignalsConfig configures the observation pipeline.
 type SignalsConfig struct {
 	Enabled                 bool          `mapstructure:"enabled"`
@@ -56,6 +68,7 @@ type DetectionConfig struct {
 type HardEvidenceConfig struct {
 	RPSCeiling       float64 `mapstructure:"rps_ceiling"`
 	AuthFailRatio    float64 `mapstructure:"auth_fail_ratio"`
+	ExploitRequests  int     `mapstructure:"exploit_requests"`
 	ScannerPathsFile string  `mapstructure:"scanner_paths_file"`
 }
 
@@ -101,6 +114,11 @@ type AuditConfig struct {
 	Log      bool `mapstructure:"log"`
 }
 
+// DefaultInspectionConfig returns the default inspection settings.
+func DefaultInspectionConfig() InspectionConfig {
+	return InspectionConfig{Enabled: true, MaxBodyBytes: inspect.DefaultMaxBodyBytes}
+}
+
 // DefaultSignalsConfig returns the default observation settings.
 func DefaultSignalsConfig() SignalsConfig {
 	return SignalsConfig{
@@ -121,8 +139,9 @@ func DefaultDetectionConfig() DetectionConfig {
 		MinScore:    3.0,
 		MinRequests: 20,
 		HardEvidence: HardEvidenceConfig{
-			RPSCeiling:    50,
-			AuthFailRatio: 0.8,
+			RPSCeiling:      50,
+			AuthFailRatio:   0.8,
+			ExploitRequests: 3,
 		},
 	}
 }
@@ -172,6 +191,11 @@ func defaultPolicy() map[string][]PolicyRule {
 
 // setPlaneDefaults registers the signals, detection and judgment defaults.
 func setPlaneDefaults(v *viper.Viper) {
+	inspection := DefaultInspectionConfig()
+	v.SetDefault("inspection.enabled", inspection.Enabled)
+	v.SetDefault("inspection.max_body_bytes", inspection.MaxBodyBytes)
+	v.SetDefault("inspection.exempt_paths", inspection.ExemptPaths)
+
 	signals := DefaultSignalsConfig()
 	v.SetDefault("signals.enabled", signals.Enabled)
 	v.SetDefault("signals.buffer", signals.Buffer)
@@ -187,6 +211,7 @@ func setPlaneDefaults(v *viper.Viper) {
 	v.SetDefault("detection.min_requests", detection.MinRequests)
 	v.SetDefault("detection.hard_evidence.rps_ceiling", detection.HardEvidence.RPSCeiling)
 	v.SetDefault("detection.hard_evidence.auth_fail_ratio", detection.HardEvidence.AuthFailRatio)
+	v.SetDefault("detection.hard_evidence.exploit_requests", detection.HardEvidence.ExploitRequests)
 
 	judgment := DefaultJudgmentConfig()
 	v.SetDefault("judgment.mode", judgment.Mode)
@@ -272,6 +297,12 @@ func (j *JudgmentConfig) PolicyFor(label judge.Label, confidence float64) (polic
 
 // validatePlanes validates the signals, detection and judgment sections.
 func (c *Config) validatePlanes() error {
+	for _, prefix := range c.Inspection.ExemptPaths {
+		if !strings.HasPrefix(prefix, "/") {
+			return fmt.Errorf("inspection exempt_paths: %q must start with /", prefix)
+		}
+	}
+
 	if c.Signals.Buffer < 1 {
 		return fmt.Errorf("signals buffer must be at least 1")
 	}
@@ -302,6 +333,9 @@ func (c *Config) validatePlanes() error {
 	}
 	if r := c.Detection.HardEvidence.AuthFailRatio; r <= 0 || r > 1 {
 		return fmt.Errorf("detection hard_evidence.auth_fail_ratio must be in (0, 1]")
+	}
+	if c.Detection.HardEvidence.ExploitRequests < 1 {
+		return fmt.Errorf("detection hard_evidence.exploit_requests must be at least 1")
 	}
 
 	switch c.Judgment.Mode {

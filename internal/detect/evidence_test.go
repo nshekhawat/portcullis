@@ -1,8 +1,10 @@
 package detect
 
 import (
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -193,4 +195,76 @@ func TestHardEvidence_PrefixCampaign(t *testing.T) {
 			assert.NotContains(t, suspect.Evidence, EvidencePrefixCampaign)
 		}
 	})
+}
+
+// routes returns count distinct routes rendered from a format with one number.
+func routes(format string, count int) []string {
+	out := make([]string, count)
+	for i := range out {
+		out[i] = fmt.Sprintf(format, i+1)
+	}
+	return out
+}
+
+// TestHardEvidence_Attacks covers the evidence that comes from inspection and
+// from walking a site.
+func TestHardEvidence_Attacks(t *testing.T) {
+	opts := Options{}.WithDefaults().HardEvidence
+
+	tests := []struct {
+		name   string
+		window signals.IdentityWindow
+		want   []string
+	}{
+		{"two payloads can be a coincidence", signals.IdentityWindow{Total: 10, Exploits: 2}, nil},
+		{"three payloads are an attack", signals.IdentityWindow{Total: 10, Exploits: 3}, []string{EvidenceExploitPayload}},
+		{"one request from an attack tool", signals.IdentityWindow{Total: 1, Tools: 1}, []string{EvidenceAttackTool}},
+		{"suspicion is not evidence", signals.IdentityWindow{Total: 50, Suspicious: 50, Probes: 20}, nil},
+		{
+			"guessing paths",
+			signals.IdentityWindow{Total: 50, Status404: 45, Routes: routes("/guess-%d-x", 40)},
+			[]string{EvidencePathBruteForce},
+		},
+		{
+			"a page with stale links",
+			signals.IdentityWindow{Total: 60, Status404: 29, Routes: routes("/old-%d.html", 40)}, nil,
+		},
+		{
+			"a crawler with some misses",
+			signals.IdentityWindow{Total: 200, Status404: 60, Routes: routes("/page-%d.html", 64)}, nil,
+		},
+		{
+			"walking identifiers into refusals",
+			signals.IdentityWindow{Total: 40, Status2xx: 20, Status401403: 20, Routes: routes("/api/orders/%d", 40)},
+			[]string{EvidenceIDEnumeration},
+		},
+		{
+			"walking identifiers into misses is enumeration, not guessing",
+			signals.IdentityWindow{Total: 60, Status404: 60, Routes: routes("/api/orders/%d/items", 60)},
+			[]string{EvidenceIDEnumeration},
+		},
+		{
+			"loading a list of objects",
+			signals.IdentityWindow{Total: 60, Status2xx: 60, Routes: routes("/api/orders/%d", 60)}, nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.window.Window = time.Minute
+			assert.Equal(t, tt.want, evidenceFlags(&tt.window, opts, false))
+		})
+	}
+}
+
+// TestSelect_ConclusiveAttacksNeedNoVolume checks that a handful of exploit
+// payloads makes a suspect even though an identity with so little traffic is
+// otherwise ignored.
+func TestSelect_ConclusiveAttacksNeedNoVolume(t *testing.T) {
+	attacker := signals.IdentityWindow{Identity: "10.0.0.1", Total: 3, Exploits: 3, Window: time.Minute}
+	quiet := signals.IdentityWindow{Identity: "10.0.0.2", Total: 3, Exploits: 1, Status404: 2, Window: time.Minute}
+
+	suspects := NewDetector(Options{}).Select([]signals.IdentityWindow{attacker, quiet}, nil, testNow())
+	require.Len(t, suspects, 1)
+	assert.Equal(t, "10.0.0.1", suspects[0].Identity)
+	assert.Equal(t, []string{EvidenceExploitPayload}, suspects[0].Evidence)
 }

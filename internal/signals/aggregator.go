@@ -147,6 +147,8 @@ type bucket struct {
 	authAttempts int64
 	authFailures int64
 
+	threats [ThreatTool + 1]int64
+
 	methods [methodCount]int64
 	uas     [uaFamilyCount]int64
 
@@ -472,6 +474,9 @@ func (b *bucket) add(o *Observation, at time.Time, sh shape) {
 		}
 	}
 
+	if o.Threat <= ThreatTool {
+		b.threats[o.Threat]++
+	}
 	b.methods[methodSlot(o.Method)]++
 	b.uas[uaSlot(o.UAFamily)]++
 	b.addRoute(o.Route, sh.maxRoutes)
@@ -569,6 +574,10 @@ func (st *identityState) window(identity string, now time.Time, sh shape) (Ident
 		w.StatusUnknown += b.statusUnknown
 		w.AuthAttempts += b.authAttempts
 		w.AuthFailures += b.authFailures
+		w.Probes += b.threats[ThreatProbe]
+		w.Suspicious += b.threats[ThreatSuspicious]
+		w.Exploits += b.threats[ThreatExploit]
+		w.Tools += b.threats[ThreatTool]
 
 		for slot := range b.methods {
 			methods[slot] += b.methods[slot]

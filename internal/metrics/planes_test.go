@@ -114,3 +114,13 @@ func TestObservers_DefaultToGlobalMetrics(t *testing.T) {
 	assert.NotNil(t, NewSignalsObserver(nil))
 	assert.NotNil(t, NewDecisionRecorder(nil))
 }
+
+func TestRecordFinding(t *testing.T) {
+	m := newTestMetrics()
+	m.RecordFinding("sqli_union", true)
+	m.RecordFinding("sqli_union", false)
+	m.RecordFinding("sqli_union", false)
+
+	assert.Equal(t, float64(1), testutil.ToFloat64(m.InspectionFindings.WithLabelValues("sqli_union", "refused")))
+	assert.Equal(t, float64(2), testutil.ToFloat64(m.InspectionFindings.WithLabelValues("sqli_union", "recorded")))
+}

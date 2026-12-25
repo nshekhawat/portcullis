@@ -102,6 +102,7 @@ func runGateway(args []string) error {
 		MetricsPath:       cfg.Metrics.Path,
 		Metrics:           metricsRegistry(),
 		Signals:           judgment.recorder,
+		Guard:             judgment.guard,
 		IdentifierHeader:  cfg.Gateway.IdentifierHeader,
 		APIKeyHeader:      cfg.Gateway.APIKeyHeader,
 		Routes:            gatewayRoutes(cfg.Gateway.Routes),

@@ -22,6 +22,7 @@ import (
 	pb "github.com/nshekhawat/portcullis/api/proto/portcullis/v1"
 	"github.com/nshekhawat/portcullis/internal/controller"
 	"github.com/nshekhawat/portcullis/internal/detect"
+	"github.com/nshekhawat/portcullis/internal/guard"
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/metrics"
 	"github.com/nshekhawat/portcullis/internal/policy"
@@ -67,6 +68,8 @@ type GRPCConfig struct {
 	// Signals receives observations from CheckRateLimit and Report. Optional:
 	// with none configured observations are dropped.
 	Signals signals.Recorder
+	// Guard inspects the requests those calls describe. Optional.
+	Guard *guard.Guard
 	// TierConfigs supplies the default TTL for a tier when a manual entry
 	// omits one.
 	TierConfigs map[policy.Tier]policy.TierConfig
@@ -251,6 +254,7 @@ func (s *GRPCServer) CheckRateLimit(ctx context.Context, req *pb.CheckRequest) (
 	// the decision.
 	if req.Attributes != nil {
 		s.observe(observation(
+			s.config.Guard,
 			req.Identifier, req.Resource,
 			req.Attributes.Path, req.Attributes.Method, req.Attributes.UserAgent,
 			0, decision.Allowed,
@@ -326,6 +330,7 @@ func (s *GRPCServer) Report(_ context.Context, req *pb.ReportRequest) (*pb.Repor
 	}
 
 	s.observe(observation(
+		s.config.Guard,
 		req.Identifier, req.Resource, req.Path, req.Method, req.UserAgent,
 		int(req.Status), true,
 	))

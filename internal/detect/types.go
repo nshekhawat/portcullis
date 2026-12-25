@@ -19,6 +19,10 @@ const (
 	EvidenceAuthFailRatioHigh   = "auth_fail_ratio_high"
 	EvidenceScannerPaths        = "scanner_paths"
 	EvidencePrefixCampaign      = "prefix_campaign"
+	EvidenceExploitPayload      = "exploit_payload"
+	EvidenceAttackTool          = "attack_tool"
+	EvidencePathBruteForce      = "path_brute_force"
+	EvidenceIDEnumeration       = "id_enumeration"
 )
 
 // Semantic bucket values. Code, not a model, decides which bucket a number
@@ -99,6 +103,9 @@ type HardEvidenceOptions struct {
 	AuthFailRatio float64
 	// MinAuthAttempts gates the auth-fail rule.
 	MinAuthAttempts int
+	// ExploitRequests is how many requests carrying an exploit payload count as
+	// an attack in progress. One can be a false match; several are a pattern.
+	ExploitRequests int
 	// ScannerPaths are the path markers that count as probing. Empty uses the
 	// built-in list.
 	ScannerPaths []string
@@ -114,6 +121,7 @@ type Weights struct {
 	RouteDiversity  float64
 	LowTimingCV     float64
 	ServerErrorLoop float64
+	Exploit         float64
 }
 
 // DefaultWeights returns the tuned feature weights.
@@ -126,6 +134,7 @@ func DefaultWeights() Weights {
 		RouteDiversity:  1.0,
 		LowTimingCV:     1.0,
 		ServerErrorLoop: 1.5,
+		Exploit:         3.0,
 	}
 }
 
@@ -157,6 +166,7 @@ const (
 	DefaultAuthFailRate = 0.8
 	DefaultMinAuthTries = 10
 	DefaultHalfLife     = 10 * time.Minute
+	DefaultExploits     = 3
 )
 
 // WithDefaults fills in unset options.
@@ -180,6 +190,9 @@ func (o Options) WithDefaults() Options {
 	}
 	if o.HardEvidence.MinAuthAttempts <= 0 {
 		o.HardEvidence.MinAuthAttempts = DefaultMinAuthTries
+	}
+	if o.HardEvidence.ExploitRequests <= 0 {
+		o.HardEvidence.ExploitRequests = DefaultExploits
 	}
 	if o.BaselineHalfLife <= 0 {
 		o.BaselineHalfLife = DefaultHalfLife

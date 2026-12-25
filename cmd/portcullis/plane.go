@@ -15,6 +15,8 @@ import (
 	"github.com/nshekhawat/portcullis/internal/config"
 	"github.com/nshekhawat/portcullis/internal/controller"
 	"github.com/nshekhawat/portcullis/internal/detect"
+	"github.com/nshekhawat/portcullis/internal/guard"
+	"github.com/nshekhawat/portcullis/internal/inspect"
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/judge/mock"
 	"github.com/nshekhawat/portcullis/internal/judge/rules"
@@ -36,7 +38,9 @@ type plane struct {
 	recorder    signals.Recorder
 	tierConfigs map[policy.Tier]policy.TierConfig
 	guardrails  controller.Guardrails
-	close       func()
+	// guard is nil when inspection is disabled, which it accepts.
+	guard *guard.Guard
+	close func()
 }
 
 // buildPlane assembles the signals, detection and judgment planes.
@@ -103,6 +107,7 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		HardEvidence: detect.HardEvidenceOptions{
 			RPSCeiling:      cfg.Detection.HardEvidence.RPSCeiling,
 			AuthFailRatio:   cfg.Detection.HardEvidence.AuthFailRatio,
+			ExploitRequests: cfg.Detection.HardEvidence.ExploitRequests,
 			ScannerPaths:    loadScannerPaths(cfg.Detection.HardEvidence.ScannerPathsFile, logger),
 			MinAuthAttempts: 10,
 		},
@@ -153,6 +158,7 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		audit:       audit,
 		tierConfigs: tierConfigs,
 		guardrails:  guardrails,
+		guard:       buildGuard(cfg, ctrl, &guardrails, tiers, logger),
 		close: func() {
 			cancel()
 			select {
@@ -258,6 +264,41 @@ func buildGuardrails(cfg config.JudgmentConfig) (controller.Guardrails, error) {
 	}
 
 	return guardrails, nil
+}
+
+// buildGuard constructs the per-request inspection, or nil when it is disabled.
+//
+// An exploit payload is refused only in enforce mode, and the same exemptions
+// apply as to every other escalation: allowlisted identities (G1) and
+// identities an operator pinned to normal (G6) are recorded, never refused.
+func buildGuard(
+	cfg *config.Config, ctrl *controller.Controller, guardrails *controller.Guardrails,
+	tiers policy.TierStore, logger *zap.Logger,
+) *guard.Guard {
+	if !cfg.Inspection.Enabled {
+		return nil
+	}
+	return guard.New(guard.Options{
+		Inspector: inspect.New(inspect.Options{
+			MaxBodyBytes: cfg.Inspection.MaxBodyBytes,
+			ExemptPaths:  cfg.Inspection.ExemptPaths,
+		}),
+		Refuse: func(identity string) bool {
+			if ctrl.Mode() != controller.ModeEnforce || guardrails.IsAllowlisted(identity) {
+				return false
+			}
+			entry, ok := tiers.Lookup(identity, time.Now())
+			return !ok || entry.Source != "manual" || entry.Tier != policy.TierNormal
+		},
+		OnFinding: func(identity string, finding inspect.Finding, refused bool) {
+			metrics.DefaultMetrics.RecordFinding(finding.Rule, refused)
+			if finding.Threat.Blockable() {
+				logger.Info("exploit payload",
+					zap.String("identity_hash", controller.LogIdentity(identity)),
+					zap.String("rule", finding.Rule), zap.Bool("refused", refused))
+			}
+		},
+	})
 }
 
 // buildJudge constructs the configured primary judge.
