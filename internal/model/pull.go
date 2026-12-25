@@ -89,12 +89,17 @@ func (o *PullOptions) pullLibrary(ctx context.Context) error {
 			"and set its path, or leave out the library", platform, runtimeVersion)
 	}
 
-	tmp := filepath.Join(o.Dir, archive.name)
+	// The archive gets a directory of its own, so that replicas which share the
+	// model directory can start at the same time.
+	tmpDir, err := os.MkdirTemp(o.Dir, ".library-*")
+	if err != nil {
+		return fmt.Errorf("failed to write to the model directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+	tmp := filepath.Join(tmpDir, archive.name)
 	if err := o.install(ctx, archive, tmp); err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(tmp) }()
-
 	if err := unpackLibrary(tmp, target); err != nil {
 		return fmt.Errorf("failed to unpack %s: %w", archive.name, err)
 	}

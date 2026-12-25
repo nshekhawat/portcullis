@@ -91,6 +91,26 @@
       "targets": [
         { "expr": "sum(increase(portcullis_signals_dropped_total[15m]))", "legendFormat": "dropped" }
       ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Inspection findings by rule",
+      "description": "Requests matched by an inspection rule. Refused ones were answered with 403.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 30 },
+      "targets": [
+        { "expr": "sum by (rule, action) (rate(portcullis_inspection_findings_total[5m]))", "legendFormat": "{{rule}} {{action}}" }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Requests scored by the model",
+      "description": "Dropped requests went unscored because the model could not keep up.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 30 },
+      "targets": [
+        { "expr": "sum by (result) (rate(portcullis_model_requests_total[1m]))", "legendFormat": "{{result}}" }
+      ]
     }
   ]
 }

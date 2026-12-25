@@ -66,7 +66,7 @@ judgment:
   #   curl -X PUT -H "Authorization: Bearer $PORTCULLIS_ADMIN_TOKENS" \
   #        -d '{"mode":"enforce"}' http://localhost:8081/v1/admin/config/mode
   mode: shadow
-  judge: rules
+  judge: onnx
   fallback_judge: rules
   timeout: 2s
   circuit_breaker: { failures: 3, open_for: 30s }

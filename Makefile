@@ -1,4 +1,4 @@
-.PHONY: all build test test-short test-integration e2e bench lint fmt tidy proto docker docker-demo ci demo demo-down clean install-tools help
+.PHONY: all build test test-short test-integration e2e test-model bench lint fmt tidy proto docker docker-demo ci demo demo-down clean install-tools help
 
 # Variables
 BINARY_NAME=portcullis
@@ -57,6 +57,13 @@ test-integration:
 e2e:
 	@echo "Running e2e tests..."
 	go test -race -tags e2e ./test/e2e/...
+
+# Run the tests that need the request classifier, downloading it if necessary
+MODEL_DIR?=$(CURDIR)/$(BUILD_DIR)/model
+test-model: build
+	./$(BUILD_DIR)/$(BINARY_NAME) model pull -config configs/config.example.yaml -dir $(MODEL_DIR)
+	PORTCULLIS_JUDGMENT_MODEL_DIR=$(MODEL_DIR) go test -race -count=1 ./internal/model/...
+	PORTCULLIS_JUDGMENT_MODEL_DIR=$(MODEL_DIR) go test -race -count=1 -tags e2e ./test/e2e/...
 
 # Run benchmarks
 bench:
@@ -135,11 +142,11 @@ DEMO_TRAFFIC_SECONDS?=120
 # Bring the demo stack up, drive it, and print the live tier table.
 demo: build
 	@echo "Starting the demo stack..."
-	$(DEMO_COMPOSE) up -d --build redis upstream gateway-a gateway-b nginx
+	$(DEMO_COMPOSE) up -d --build redis upstream model gateway-a gateway-b nginx
 	@echo "Waiting for the gateway to be ready..."
 	@for i in $$(seq 1 60); do 		if curl -sf http://127.0.0.1:8001/ready >/dev/null 2>&1; then break; fi; 		sleep 1; 	done
 	@echo "Generating $(DEMO_TRAFFIC_SECONDS)s of mixed traffic..."
-	$(DEMO_COMPOSE) --profile tools run --rm -T trafficgen 		trafficgen -scenario mixed -duration $(DEMO_TRAFFIC_SECONDS)s -target http://nginx:8000 &
+	$(DEMO_COMPOSE) --profile tools run --build --rm -T trafficgen 		trafficgen -scenario mixed -duration $(DEMO_TRAFFIC_SECONDS)s -target http://nginx:8000 &
 	@sleep 2
 	@echo "Live tier table (Ctrl-C to stop watching; traffic keeps flowing):"
 	-./$(BUILD_DIR)/$(BINARY_NAME) admin tiers --watch --interval 2s 		--url $(DEMO_ADMIN_URL) --token $(DEMO_ADMIN_TOKEN)
@@ -186,6 +193,7 @@ help:
 	@echo "  test-short       - Run unit tests only"
 	@echo "  test-integration - Run integration tests"
 	@echo "  e2e              - Run end-to-end tests"
+	@echo "  test-model       - Run the tests that need the request classifier"
 	@echo "  bench            - Run benchmarks"
 	@echo "  test-coverage    - Run tests with coverage report"
 	@echo "  test-pkg PKG=x   - Run tests for a specific package"

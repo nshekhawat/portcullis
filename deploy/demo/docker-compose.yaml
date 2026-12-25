@@ -30,6 +30,17 @@ services:
       retries: 10
     networks: [demo]
 
+  # Downloads the request classifier once, for both gateways.
+  model:
+    build:
+      context: ../..
+      dockerfile: deploy/demo/Dockerfile
+    command: ["portcullis", "model", "pull", "-config", "/etc/portcullis/config.yaml"]
+    volumes:
+      - ./portcullis-gateway.yaml:/etc/portcullis/config.yaml:ro
+      - model:/var/lib/portcullis/model
+    networks: [demo]
+
   gateway-a:
     build:
       context: ../..
@@ -40,10 +51,12 @@ services:
     environment:
       - PORTCULLIS_ADMIN_TOKENS=demo-admin-token
       - PORTCULLIS_JUDGMENT_MODE=${PORTCULLIS_JUDGMENT_MODE:-shadow}
-      - PORTCULLIS_JUDGMENT_JUDGE=${PORTCULLIS_JUDGMENT_JUDGE:-rules}
+      - PORTCULLIS_JUDGMENT_JUDGE=${PORTCULLIS_JUDGMENT_JUDGE:-onnx}
     volumes:
       - ./portcullis-gateway.yaml:/etc/portcullis/config.yaml:ro
+      - model:/var/lib/portcullis/model:ro
     depends_on:
+      model: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       upstream: { condition: service_healthy }
     networks: [demo]
@@ -56,10 +69,12 @@ services:
     environment:
       - PORTCULLIS_ADMIN_TOKENS=demo-admin-token
       - PORTCULLIS_JUDGMENT_MODE=${PORTCULLIS_JUDGMENT_MODE:-shadow}
-      - PORTCULLIS_JUDGMENT_JUDGE=${PORTCULLIS_JUDGMENT_JUDGE:-rules}
+      - PORTCULLIS_JUDGMENT_JUDGE=${PORTCULLIS_JUDGMENT_JUDGE:-onnx}
     volumes:
       - ./portcullis-gateway.yaml:/etc/portcullis/config.yaml:ro
+      - model:/var/lib/portcullis/model:ro
     depends_on:
+      model: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       upstream: { condition: service_healthy }
     networks: [demo]
@@ -105,6 +120,9 @@ services:
       - "3000:3000"
     profiles: [observability]
     networks: [demo]
+
+volumes:
+  model:
 
 networks:
   demo:
