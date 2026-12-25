@@ -15,8 +15,8 @@ import (
 // Label is the behavior classification a judge may return.
 type Label string
 
-// The closed set of labels. These exact strings are sent to models, so they are
-// kept literal and stable.
+// The closed set of labels. These exact strings appear in configuration, audit
+// records and metrics, so they are kept literal and stable.
 const (
 	LabelLegitimateBurst      Label = "legitimate_burst"
 	LabelBenignCrawler        Label = "benign_crawler"
@@ -28,8 +28,8 @@ const (
 	LabelL7Flood              Label = "l7_flood"
 )
 
-// Criteria is the exact criteria text shared by every judge. Models read
-// instructions at face value, so these strings are literal, not paraphrased.
+// Criteria states what each label means. It is the reference every judge
+// implementation classifies against.
 var Criteria = map[Label]string{
 	LabelLegitimateBurst: "A short spike from an otherwise normal client: human-like irregular timing, " +
 		"mostly successful responses, few routes, no auth failures.",
@@ -91,15 +91,4 @@ type Judge interface {
 	// Judge classifies a batch of suspects. The batch is bounded by
 	// detection.max_suspects.
 	Judge(ctx context.Context, suspects []detect.Suspect) ([]Verdict, error)
-}
-
-// UsageReporter is an optional capability of a Judge that tracks the input
-// tokens its most recent Judge call consumed, such as the typesafe judge. The
-// controller charges the reported value against the daily budget and the
-// judge_input_tokens_total metric (spec §5.6, §9). A judge that has no notion
-// of tokens, such as the rules or mock judges, simply does not implement it.
-type UsageReporter interface {
-	// InputTokens returns the input tokens consumed by the most recent Judge
-	// call, summed across however many requests that call split into.
-	InputTokens() int64
 }

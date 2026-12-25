@@ -66,22 +66,10 @@ judgment:
   #   curl -X PUT -H "Authorization: Bearer $PORTCULLIS_ADMIN_TOKENS" \
   #        -d '{"mode":"enforce"}' http://localhost:8081/v1/admin/config/mode
   mode: shadow
-  # The stack runs the real TypeSafe client against the fake server, so the
-  # wire format is exercised without an API key.
-  judge: typesafe
+  judge: rules
   fallback_judge: rules
   timeout: 2s
-  budget:
-    max_calls_per_minute: 600
-    max_input_tokens_per_day: 0
   circuit_breaker: { failures: 3, open_for: 30s }
-  typesafe:
-    # Points at the fake TypeSafe server in the demo stack. Swap this for
-    # https://api.typesafe.ai and set TYPESAFE_API_KEY for a real model.
-    base_url: "http://mockjev:8099"
-    api_key_env: TYPESAFE_API_KEY
-    model: jev-1.13.0
-    send_sampled_paths: true
   min_confidence_to_act: 0.6
   tiers:
     watch:    { multiplier: 1.0,  ttl: 2m }

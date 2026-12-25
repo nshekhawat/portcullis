@@ -35,7 +35,6 @@ type Metrics struct {
 	JudgeRequests     *prometheus.CounterVec
 	JudgeLatency      *prometheus.HistogramVec
 	JudgeSuspects     prometheus.Histogram
-	JudgeInputTokens  prometheus.Counter
 	Verdicts          *prometheus.CounterVec
 	TierTransitions   *prometheus.CounterVec
 	ActiveTiers       *prometheus.GaugeVec
@@ -194,14 +193,6 @@ func NewMetrics(namespace string) *Metrics {
 				Name:      "judge_suspects_per_call",
 				Help:      "Suspects carried by one judge call",
 				Buckets:   []float64{1, 2, 5, 10, 25, 50},
-			},
-		),
-
-		JudgeInputTokens: promauto.NewCounter(
-			prometheus.CounterOpts{
-				Namespace: namespace,
-				Name:      "judge_input_tokens_total",
-				Help:      "Input tokens reported by judges",
 			},
 		),
 

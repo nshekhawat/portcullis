@@ -52,7 +52,6 @@ const (
 	OutcomeOK          = "ok"
 	OutcomeError       = "error"
 	OutcomeTimeout     = "timeout"
-	OutcomeBudgetSkip  = "budget_skipped"
 	OutcomeBreakerOpen = "breaker_open"
 )
 
@@ -63,11 +62,10 @@ const (
 type Event struct {
 	Kind EventKind
 
-	Judge       string
-	Outcome     string
-	Latency     time.Duration
-	Suspects    int
-	InputTokens int64
+	Judge    string
+	Outcome  string
+	Latency  time.Duration
+	Suspects int
 
 	Label      judge.Label
 	Confidence float64

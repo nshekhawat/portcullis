@@ -27,9 +27,8 @@ type stubJudge struct {
 
 	// clk and advance let a test simulate how long the call itself took,
 	// distinct from however long detection took before it.
-	clk         *clock.Fake
-	advance     time.Duration
-	inputTokens int64
+	clk     *clock.Fake
+	advance time.Duration
 }
 
 func (s *stubJudge) Name() string { return s.name }
@@ -44,11 +43,6 @@ func (s *stubJudge) Judge(context.Context, []detect.Suspect) ([]judge.Verdict, e
 	}
 	return s.verdicts, nil
 }
-
-// InputTokens implements judge.UsageReporter.
-func (s *stubJudge) InputTokens() int64 { return s.inputTokens }
-
-var _ judge.UsageReporter = (*stubJudge)(nil)
 
 // stubAggregator serves a fixed snapshot.
 type stubAggregator struct {
@@ -164,7 +158,6 @@ func newFixture(t *testing.T, mode Mode) *fixture {
 		Policy:      stubPolicy{tier: policy.TierBlock},
 		TierConfigs: tierConfigFixture(),
 		Guardrails:  g,
-		Budget:      NewBudget(12, 0, f.clk),
 		Breaker:     NewBreaker(BreakerOptions{Failures: 2, OpenFor: 30 * time.Second, Clock: f.clk}),
 		Audit:       f.audit,
 		Observer:    f.observer,
@@ -299,63 +292,6 @@ func TestCycle_TimeoutIsReported(t *testing.T) {
 	calls := f.observer.ofKind(EventJudgeCall)
 	require.Len(t, calls, 1)
 	assert.Equal(t, OutcomeTimeout, calls[0].Outcome)
-}
-
-// TestCycle_BudgetSkip covers the per-minute call budget.
-func TestCycle_BudgetSkip(t *testing.T) {
-	f := newFixture(t, ModeEnforce)
-	f.controller.opts.Budget = NewBudget(1, 0, f.clk)
-
-	require.Len(t, f.controller.Cycle(context.Background()), 1)
-	require.Equal(t, int64(1), f.primary.calls.Load())
-
-	// The single call for this minute is spent.
-	assert.Empty(t, f.controller.Cycle(context.Background()))
-	assert.Equal(t, int64(1), f.primary.calls.Load(), "the judge must not be called again")
-
-	calls := f.observer.ofKind(EventJudgeCall)
-	require.Len(t, calls, 2)
-	assert.Equal(t, OutcomeBudgetSkip, calls[1].Outcome)
-}
-
-// TestCycle_DailyTokenBudgetStopsCalls covers the daily token cap.
-func TestCycle_DailyTokenBudgetStopsCalls(t *testing.T) {
-	f := newFixture(t, ModeEnforce)
-	budget := NewBudget(100, 10, f.clk)
-	f.controller.opts.Budget = budget
-
-	require.Len(t, f.controller.Cycle(context.Background()), 1)
-	budget.RecordTokens(10)
-
-	assert.Empty(t, f.controller.Cycle(context.Background()))
-	assert.Equal(t, int64(1), f.primary.calls.Load())
-}
-
-// TestCycle_ChargesReportedTokensAgainstBudget is the regression for H1: a
-// judge that reports its usage must have those tokens charged against the
-// daily budget automatically. Before the fix, only tests called
-// Budget.RecordTokens; the production Cycle path never did, so
-// max_input_tokens_per_day never took effect and judge_input_tokens_total
-// stayed at zero.
-func TestCycle_ChargesReportedTokensAgainstBudget(t *testing.T) {
-	f := newFixture(t, ModeEnforce)
-	f.primary.inputTokens = 7
-	budget := NewBudget(100, 20, f.clk)
-	f.controller.opts.Budget = budget
-
-	require.Len(t, f.controller.Cycle(context.Background()), 1)
-	assert.Equal(t, int64(7), budget.TokensUsed(), "usage reported by the judge must be charged automatically")
-
-	calls := f.observer.ofKind(EventJudgeCall)
-	require.Len(t, calls, 1)
-	assert.Equal(t, int64(7), calls[0].InputTokens, "judge_input_tokens_total is fed from this event")
-
-	// The daily cap now stops calls once the reported usage crosses it,
-	// without any test-side bookkeeping.
-	f.primary.inputTokens = 20
-	require.Len(t, f.controller.Cycle(context.Background()), 1)
-	assert.Equal(t, int64(27), budget.TokensUsed())
-	assert.Empty(t, f.controller.Cycle(context.Background()), "the daily cap must now block further calls")
 }
 
 // TestCycle_BreakerOpensAfterN covers the breaker opening on consecutive errors

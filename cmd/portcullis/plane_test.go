@@ -2,7 +2,6 @@ package main
 
 import (
 	"net/netip"
-	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -12,53 +11,17 @@ import (
 	"github.com/nshekhawat/portcullis/internal/config"
 )
 
-// TestBuildJudge_TypeSafeWithoutAPIKeyFailsStartup is the regression for M6:
-// a deployment configured for the typesafe judge must fail to start when its
-// API key is absent, not silently run the rules judge instead. The policy
-// thresholds in judgment.policy are tuned against the pinned model (spec §9),
-// so quietly substituting the offline judge changes what the deployment
-// actually enforces while looking healthy.
-func TestBuildJudge_TypeSafeWithoutAPIKeyFailsStartup(t *testing.T) {
-	t.Setenv("PORTCULLIS_TEST_MISSING_KEY", "")
-	require.NoError(t, os.Unsetenv("PORTCULLIS_TEST_MISSING_KEY"))
-
+// TestBuildJudge_UnknownNameFails checks that a name config validation would
+// reject also fails here, naming the setting it came from.
+func TestBuildJudge_UnknownNameFails(t *testing.T) {
 	cfg := config.DefaultConfig()
-	cfg.Judgment.Judge = config.JudgeTypeSafe
-	cfg.Judgment.TypeSafe.APIKeyEnv = "PORTCULLIS_TEST_MISSING_KEY"
+	cfg.Judgment.Judge = "typesafe"
+	cfg.Judgment.FallbackJudge = "openai"
 
 	_, err := buildJudge(cfg, zap.NewNop())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "PORTCULLIS_TEST_MISSING_KEY")
-}
-
-// TestBuildJudge_TypeSafeWithAPIKeySucceeds is the non-regression case.
-func TestBuildJudge_TypeSafeWithAPIKeySucceeds(t *testing.T) {
-	t.Setenv("PORTCULLIS_TEST_PRESENT_KEY", "secret")
-
-	cfg := config.DefaultConfig()
-	cfg.Judgment.Judge = config.JudgeTypeSafe
-	cfg.Judgment.TypeSafe.APIKeyEnv = "PORTCULLIS_TEST_PRESENT_KEY"
-
-	j, err := buildJudge(cfg, zap.NewNop())
-	require.NoError(t, err)
-	assert.Equal(t, "typesafe", j.Name())
-}
-
-// TestBuildFallbackJudge_TypeSafeWithoutAPIKeyFailsStartup mirrors the primary
-// judge's behavior: a fallback that cannot be constructed must fail startup
-// rather than silently becoming "no fallback", which the controller would
-// otherwise read as "no judge available" and skip cycles once the breaker
-// opens.
-func TestBuildFallbackJudge_TypeSafeWithoutAPIKeyFailsStartup(t *testing.T) {
-	require.NoError(t, os.Unsetenv("PORTCULLIS_TEST_MISSING_FALLBACK_KEY"))
-
-	cfg := config.DefaultConfig()
-	cfg.Judgment.FallbackJudge = config.JudgeTypeSafe
-	cfg.Judgment.TypeSafe.APIKeyEnv = "PORTCULLIS_TEST_MISSING_FALLBACK_KEY"
-
-	_, err := buildFallbackJudge(cfg, zap.NewNop())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "PORTCULLIS_TEST_MISSING_FALLBACK_KEY")
+	require.ErrorContains(t, err, "judgment.judge")
+	_, err = buildFallbackJudge(cfg, zap.NewNop())
+	require.ErrorContains(t, err, "judgment.fallback_judge")
 }
 
 // TestBuildFallbackJudge_EmptyIsNotAnError checks the non-regression case: no
@@ -70,60 +33,6 @@ func TestBuildFallbackJudge_EmptyIsNotAnError(t *testing.T) {
 	j, err := buildFallbackJudge(cfg, zap.NewNop())
 	require.NoError(t, err)
 	assert.Nil(t, j)
-}
-
-// TestBuildJudge_OpenAIWithoutAuth checks that a local server needs no key: an
-// empty api_key_env builds the judge.
-func TestBuildJudge_OpenAIWithoutAuth(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Judgment.Judge = config.JudgeOpenAI
-	cfg.Judgment.OpenAI.Model = "local-model"
-
-	j, err := buildJudge(cfg, zap.NewNop())
-	require.NoError(t, err)
-	assert.Equal(t, "openai", j.Name())
-
-	cfg.Judgment.FallbackJudge = config.JudgeOpenAI
-	j, err = buildFallbackJudge(cfg, zap.NewNop())
-	require.NoError(t, err)
-	assert.Equal(t, "openai", j.Name())
-}
-
-// TestBuildJudge_OpenAINamedKeyMissingFailsStartup: once an operator names a
-// key variable, an unset variable is an error rather than a silent no-auth.
-func TestBuildJudge_OpenAINamedKeyMissingFailsStartup(t *testing.T) {
-	require.NoError(t, os.Unsetenv("PORTCULLIS_TEST_MISSING_OPENAI_KEY"))
-
-	cfg := config.DefaultConfig()
-	cfg.Judgment.Judge = config.JudgeOpenAI
-	cfg.Judgment.OpenAI.Model = "local-model"
-	cfg.Judgment.OpenAI.APIKeyEnv = "PORTCULLIS_TEST_MISSING_OPENAI_KEY"
-
-	_, err := buildJudge(cfg, zap.NewNop())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "PORTCULLIS_TEST_MISSING_OPENAI_KEY")
-}
-
-// TestBuildJudge_SystemOne checks the provider-agnostic System One judge:
-// no auth by default, and a named but unset key fails startup.
-func TestBuildJudge_SystemOne(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Judgment.Judge = config.JudgeSystemOne
-
-	j, err := buildJudge(cfg, zap.NewNop())
-	require.NoError(t, err)
-	assert.Equal(t, "systemone", j.Name())
-
-	cfg.Judgment.FallbackJudge = config.JudgeSystemOne
-	j, err = buildFallbackJudge(cfg, zap.NewNop())
-	require.NoError(t, err)
-	assert.Equal(t, "systemone", j.Name())
-
-	require.NoError(t, os.Unsetenv("PORTCULLIS_TEST_MISSING_SYSTEMONE_KEY"))
-	cfg.Judgment.SystemOne.APIKeyEnv = "PORTCULLIS_TEST_MISSING_SYSTEMONE_KEY"
-	_, err = buildJudge(cfg, zap.NewNop())
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "PORTCULLIS_TEST_MISSING_SYSTEMONE_KEY")
 }
 
 // TestBuildGuardrails_MalformedCIDRFailsStartup is the regression for L4: a

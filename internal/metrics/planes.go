@@ -53,7 +53,6 @@ func (o *ControllerObserver) Observe(e controller.Event) {
 			m.JudgeLatency.WithLabelValues(e.Judge).Observe(e.Latency.Seconds())
 		}
 		m.JudgeSuspects.Observe(float64(e.Suspects))
-		m.JudgeInputTokens.Add(float64(e.InputTokens))
 	case controller.EventVerdict:
 		m.Verdicts.WithLabelValues(string(e.Label), confidenceBand(e.Confidence)).Inc()
 	case controller.EventTierTransition:

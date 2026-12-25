@@ -65,16 +65,16 @@ func TestJudgeOutageIsFailStatic(t *testing.T) {
 	}, 10*time.Second, 200*time.Millisecond, "the breaker should close after a successful probe")
 }
 
-// TestOutageViaFakeJudgeHTTP checks the same failure mode through the HTTP
-// boundary: the fake TypeSafe server returns 503, exactly as the demo's chaos
-// switch makes it, and the data plane still serves.
-func TestOutageViaFakeJudgeHTTP(t *testing.T) {
+// TestOutageWithFallback checks the same failure mode with a fallback judge
+// configured: the breaker opens, the fallback decides, and the data plane still
+// serves.
+func TestOutageWithFallback(t *testing.T) {
 	s := newStack(t, stackOptions{breakerOpenFor: 1500 * time.Millisecond})
 
 	runTraffic(t, s, trafficgen.Users)
 	time.Sleep(1500 * time.Millisecond)
 
-	// Make the fake judge fail every request.
+	// Make the primary judge fail every call.
 	s.judge.SetFailing(true)
 
 	ctx, cancel := trafficContext()
@@ -159,7 +159,7 @@ func TestAuditTrailIsComplete(t *testing.T) {
 
 	rec := records[0]
 	assert.Equal(t, policy.TierBlock, rec.Applied)
-	assert.Equal(t, "typesafe", rec.Judge, "the typesafe judge made the call")
+	assert.Equal(t, "rules", rec.Judge, "the rules judge made the call")
 	assert.NotEmpty(t, rec.Label)
 	assert.Greater(t, rec.Confidence, 0.0)
 	assert.Contains(t, rec.Evidence, "scanner_paths")

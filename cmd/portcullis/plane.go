@@ -17,9 +17,7 @@ import (
 	"github.com/nshekhawat/portcullis/internal/detect"
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/judge/mock"
-	"github.com/nshekhawat/portcullis/internal/judge/openai"
 	"github.com/nshekhawat/portcullis/internal/judge/rules"
-	"github.com/nshekhawat/portcullis/internal/judge/typesafe"
 	"github.com/nshekhawat/portcullis/internal/metrics"
 	"github.com/nshekhawat/portcullis/internal/netx"
 	"github.com/nshekhawat/portcullis/internal/policy"
@@ -122,15 +120,10 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		Policy:      &cfg.Judgment,
 		TierConfigs: tierConfigs,
 		Guardrails:  guardrails,
-		Budget: controller.NewBudget(
-			cfg.Judgment.Budget.MaxCallsPerMinute,
-			cfg.Judgment.Budget.MaxInputTokensPerDay,
-			clock.System(),
-		),
-		Breaker:  breaker,
-		Audit:    audit,
-		Observer: observer,
-		Logger:   logger,
+		Breaker:     breaker,
+		Audit:       audit,
+		Observer:    observer,
+		Logger:      logger,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -269,145 +262,36 @@ func buildGuardrails(cfg config.JudgmentConfig) (controller.Guardrails, error) {
 
 // buildJudge constructs the configured primary judge.
 func buildJudge(cfg *config.Config, logger *zap.Logger) (judge.Judge, error) {
-	switch cfg.Judgment.Judge {
-	case config.JudgeRules:
-		return rules.New(), nil
-
-	case config.JudgeTypeSafe:
-		apiKey := os.Getenv(cfg.Judgment.TypeSafe.APIKeyEnv)
-		if apiKey == "" {
-			// Fail startup rather than quietly downgrading to the rules judge
-			// (M6): judgment.policy is tuned against the pinned model (spec
-			// §9), so a silent substitution would run tuned thresholds against
-			// an untuned judge while the process reports healthy. An operator
-			// who wants the rules judge should configure it, not get it by
-			// accident.
-			return nil, fmt.Errorf(
-				"judgment.judge is %q but %s is not set: refusing to silently fall back to the rules judge",
-				config.JudgeTypeSafe, cfg.Judgment.TypeSafe.APIKeyEnv)
-		}
-		return typesafe.New(typesafe.Options{
-			BaseURL:          cfg.Judgment.TypeSafe.BaseURL,
-			APIKey:           apiKey,
-			Model:            cfg.Judgment.TypeSafe.Model,
-			Timeout:          cfg.Judgment.Timeout,
-			SendSampledPaths: cfg.Judgment.TypeSafe.SendSampledPaths,
-		}), nil
-
-	case config.JudgeOpenAI:
-		return buildOpenAIJudge(cfg, "judgment.judge", logger)
-
-	case config.JudgeSystemOne:
-		return buildSystemOneJudge(cfg, "judgment.judge", logger)
-
-	case config.JudgeMock:
-		logger.Warn("the mock judge is for tests; it returns a fixed label")
-		return mock.NewWithLabel(judge.LabelLegitimateBurst, 0.5), nil
-
-	default:
-		return nil, fmt.Errorf("unknown judge %q", cfg.Judgment.Judge)
+	j, err := newJudge(cfg.Judgment.Judge, logger)
+	if err != nil {
+		return nil, fmt.Errorf("judgment.judge: %w", err)
 	}
+	return j, nil
 }
 
 // buildFallbackJudge constructs the fallback judge, if one is configured.
 func buildFallbackJudge(cfg *config.Config, logger *zap.Logger) (judge.Judge, error) {
-	switch cfg.Judgment.FallbackJudge {
-	case "":
+	if cfg.Judgment.FallbackJudge == "" {
 		return nil, nil
+	}
+	j, err := newJudge(cfg.Judgment.FallbackJudge, logger)
+	if err != nil {
+		return nil, fmt.Errorf("judgment.fallback_judge: %w", err)
+	}
+	return j, nil
+}
+
+// newJudge constructs a judge by its configured name.
+func newJudge(name string, logger *zap.Logger) (judge.Judge, error) {
+	switch name {
 	case config.JudgeRules:
 		return rules.New(), nil
-	case config.JudgeTypeSafe:
-		apiKey := os.Getenv(cfg.Judgment.TypeSafe.APIKeyEnv)
-		if apiKey == "" {
-			// Same reasoning as the primary judge (M6): a fallback that
-			// silently becomes "no fallback" is not a safe default, because
-			// the controller reads a nil fallback as "no judge available" and
-			// skips cycles entirely once the breaker opens. An operator who
-			// wants no fallback should leave fallback_judge empty, not set
-			// typesafe without a key.
-			return nil, fmt.Errorf(
-				"judgment.fallback_judge is %q but %s is not set", config.JudgeTypeSafe, cfg.Judgment.TypeSafe.APIKeyEnv)
-		}
-		return typesafe.New(typesafe.Options{
-			BaseURL: cfg.Judgment.TypeSafe.BaseURL,
-			APIKey:  apiKey,
-			Model:   cfg.Judgment.TypeSafe.Model,
-			Timeout: cfg.Judgment.Timeout,
-		}), nil
-	case config.JudgeOpenAI:
-		return buildOpenAIJudge(cfg, "judgment.fallback_judge", logger)
-	case config.JudgeSystemOne:
-		return buildSystemOneJudge(cfg, "judgment.fallback_judge", logger)
 	case config.JudgeMock:
 		logger.Warn("the mock judge is for tests; it returns a fixed label")
 		return mock.NewWithLabel(judge.LabelLegitimateBurst, 0.5), nil
 	default:
-		return nil, fmt.Errorf("unknown fallback judge %q", cfg.Judgment.FallbackJudge)
+		return nil, fmt.Errorf("unknown judge %q", name)
 	}
-}
-
-// buildOpenAIJudge constructs the OpenAI-compatible judge. Auth is optional: an
-// empty api_key_env sends no Authorization header, which is what a local LM
-// Studio or Ollama expects.
-func buildOpenAIJudge(cfg *config.Config, field string, logger *zap.Logger) (judge.Judge, error) {
-	oc := cfg.Judgment.OpenAI
-	apiKey, err := optionalAPIKey(field, config.JudgeOpenAI, "judgment.openai.api_key_env", oc.APIKeyEnv)
-	if err != nil {
-		return nil, err
-	}
-	if oc.Format == config.OpenAIFormatJevStyle {
-		logger.Info("openai-compatible judge in jevstyle format: the server must return top_logprobs",
-			zap.String("base_url", oc.BaseURL), zap.String("model", oc.Model))
-	} else {
-		logger.Info("openai-compatible judge: self-reported confidences are not calibrated; re-tune judgment.policy in shadow mode before enforcing",
-			zap.String("base_url", oc.BaseURL), zap.String("model", oc.Model))
-	}
-	return openai.New(openai.Options{
-		BaseURL:                oc.BaseURL,
-		APIKey:                 apiKey,
-		Model:                  oc.Model,
-		Format:                 oc.Format,
-		CalibrationTemperature: oc.CalibrationTemperature,
-		Timeout:                cfg.Judgment.Timeout,
-		SendSampledPaths:       oc.SendSampledPaths,
-		MaxSuspectsPerCall:     oc.MaxSuspectsPerCall,
-	}), nil
-}
-
-// buildSystemOneJudge constructs a System One client for a server other than
-// TypeSafe. Auth works as for the openai judge: optional, but a named variable
-// must be set.
-func buildSystemOneJudge(cfg *config.Config, field string, logger *zap.Logger) (judge.Judge, error) {
-	sc := cfg.Judgment.SystemOne
-	apiKey, err := optionalAPIKey(field, config.JudgeSystemOne, "judgment.systemone.api_key_env", sc.APIKeyEnv)
-	if err != nil {
-		return nil, err
-	}
-	logger.Info("systemone judge: judgment.policy is tuned against TypeSafe's Jev; re-tune in shadow mode before enforcing",
-		zap.String("base_url", sc.BaseURL), zap.String("model", sc.Model))
-	return typesafe.NewSystemOne(typesafe.Options{
-		BaseURL:            sc.BaseURL,
-		APIKey:             apiKey,
-		Model:              sc.Model,
-		Timeout:            cfg.Judgment.Timeout,
-		SendSampledPaths:   sc.SendSampledPaths,
-		MaxSuspectsPerCall: sc.MaxSuspectsPerCall,
-	}), nil
-}
-
-// optionalAPIKey reads a bearer token for a judge whose auth is optional. An
-// empty envName means no auth. A named variable that is unset is an error, for
-// the same reason as the typesafe judge (M6): the operator asked for auth, and
-// silently dropping it would only surface later as a stream of 401s.
-func optionalAPIKey(field, judgeName, keyField, envName string) (string, error) {
-	if envName == "" {
-		return "", nil
-	}
-	if key := os.Getenv(envName); key != "" {
-		return key, nil
-	}
-	return "", fmt.Errorf("%s is %q but %s is not set (leave %s empty for a server without auth)",
-		field, judgeName, envName, keyField)
 }
 
 // loadScannerPaths reads an optional scanner-path override file, one path per

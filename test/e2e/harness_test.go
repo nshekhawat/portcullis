@@ -1,11 +1,11 @@
 //go:build e2e
 
-// Package e2e runs the whole judgment loop in-process: a demo upstream, a fake
-// TypeSafe judge, the gateway with memory storage, the real detector, controller
-// and guardrails, and trafficgen as a library.
+// Package e2e runs the whole judgment loop in-process: a demo upstream, the
+// gateway with memory storage, the real detector, judge, controller and
+// guardrails, and trafficgen as a library.
 //
 // Nothing here calls out to a network service, so the suite runs on a laptop and
-// in CI without an API key.
+// in CI without credentials.
 package e2e
 
 import (
@@ -28,8 +28,6 @@ import (
 	"github.com/nshekhawat/portcullis/internal/gateway"
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/judge/rules"
-	"github.com/nshekhawat/portcullis/internal/judge/typesafe"
-	"github.com/nshekhawat/portcullis/internal/mockjev"
 	"github.com/nshekhawat/portcullis/internal/policy"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
 	"github.com/nshekhawat/portcullis/internal/signals"
@@ -152,7 +150,6 @@ func (u *upstreamRecorder) total() int64 {
 type stack struct {
 	t          *testing.T
 	upstream   *httptest.Server
-	jev        *httptest.Server
 	gateway    *httptest.Server
 	tiers      *policy.MemoryStore
 	aggregator *signals.ShardedAggregator
@@ -197,15 +194,7 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	}))
 	t.Cleanup(upstream.Close)
 
-	// 2. The fake TypeSafe judge, in process.
-	jevServer, err := mockjev.New(mockjev.DefaultConfig())
-	if err != nil {
-		t.Fatalf("mockjev: %v", err)
-	}
-	jev := httptest.NewServer(jevServer.Handler())
-	t.Cleanup(jev.Close)
-
-	// 3. Storage, tiers and the aggregator.
+	// 2. Storage, tiers and the aggregator.
 	store := storage.NewMemoryStorageWithOptions(storage.MemoryOptions{CleanupInterval: time.Minute})
 	t.Cleanup(func() { _ = store.Close() })
 
@@ -234,7 +223,7 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	}
 	limiter := ratelimiter.NewRateLimiter(store, limiterConfig, nil)
 
-	// 4. The gateway, listening for real so trafficgen can drive it.
+	// 3. The gateway, listening for real so trafficgen can drive it.
 	trusted, err := netip.ParsePrefix("127.0.0.1/32")
 	if err != nil {
 		t.Fatalf("parse prefix: %v", err)
@@ -266,15 +255,8 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	}))
 	t.Cleanup(gatewayServer.Close)
 
-	// 5. The judgment plane.
-	tsClient := typesafe.New(typesafe.Options{
-		BaseURL:          jev.URL,
-		APIKey:           "e2e-key",
-		Model:            "jev-1.13.0",
-		Timeout:          2 * time.Second,
-		SendSampledPaths: true,
-	})
-	switchable := &switchableJudge{active: tsClient, err: errors.New("judge outage")}
+	// 4. The judgment plane.
+	switchable := &switchableJudge{active: rules.New(), err: errors.New("judge outage")}
 
 	audit := controller.NewAuditRing(2000)
 	openFor := opts.breakerOpenFor
@@ -323,7 +305,6 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 		Policy:      shippedPolicy{},
 		TierConfigs: shippedTierConfigs(),
 		Guardrails:  guardrails,
-		Budget:      controller.NewBudget(600, 0, nil),
 		Breaker:     breaker,
 		Audit:       audit,
 		Logger:      zap.NewNop(),
@@ -339,7 +320,6 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	s := &stack{
 		t:          t,
 		upstream:   upstream,
-		jev:        jev,
 		gateway:    gatewayServer,
 		tiers:      tiers,
 		aggregator: aggregator,

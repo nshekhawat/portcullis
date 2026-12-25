@@ -138,8 +138,7 @@ func newTestMetrics() *Metrics {
 			prometheus.HistogramOpts{Namespace: "test", Name: "judge_latency_seconds"},
 			[]string{"judge"},
 		),
-		JudgeSuspects:    prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "test", Name: "judge_suspects_per_call"}),
-		JudgeInputTokens: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "test", Name: "judge_input_tokens_total"}),
+		JudgeSuspects: prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "test", Name: "judge_suspects_per_call"}),
 		Verdicts: prometheus.NewCounterVec(
 			prometheus.CounterOpts{Namespace: "test", Name: "verdicts_total"},
 			[]string{"label", "confidence_band"},

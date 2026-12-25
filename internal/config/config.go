@@ -281,6 +281,11 @@ func Load(configPath string) (*Config, error) {
 	// prefix and falling back to the legacy one.
 	deprecations := bindEnv(v)
 	deprecations = append(deprecations, retireLegacyRules(v)...)
+	for _, key := range removedJudgmentKeys {
+		if v.InConfig(key) {
+			deprecations = append(deprecations, key+" (removed in 2.0.0, ignored)")
+		}
+	}
 
 	// Parse configuration
 	var config Config

@@ -43,7 +43,6 @@ type Options struct {
 
 	TierConfigs map[policy.Tier]policy.TierConfig
 	Guardrails  Guardrails
-	Budget      *Budget
 	Breaker     *Breaker
 	Audit       *AuditRing
 	Observer    Observer
@@ -174,14 +173,6 @@ func (c *Controller) Cycle(ctx context.Context) []DecisionRecord {
 		return nil
 	}
 
-	if c.opts.Budget != nil && !c.opts.Budget.Allow() {
-		c.opts.Observer.Observe(Event{
-			Kind: EventJudgeCall, Judge: c.judgeName(), Outcome: OutcomeBudgetSkip, Suspects: len(suspects),
-		})
-		c.opts.Logger.Warn("judge budget exhausted, skipping cycle")
-		return nil
-	}
-
 	// The breaker is consulted before choosing a judge: Allow performs the
 	// open-to-half-open transition once open_for has elapsed, so a recovered
 	// primary is retried instead of the fallback being used forever.
@@ -228,22 +219,9 @@ func (c *Controller) Cycle(ctx context.Context) []DecisionRecord {
 		c.opts.Breaker.Record(err)
 	}
 
-	// A judge that tracks its own token cost (the typesafe judge) is charged
-	// against the daily budget here, whether or not the call ultimately
-	// failed: a batch split across several requests can have already spent
-	// tokens on the requests that succeeded before a later one errored or
-	// timed out, and those tokens were still billed (spec §5.6, §9).
-	var inputTokens int64
-	if reporter, ok := active.(judge.UsageReporter); ok {
-		inputTokens = reporter.InputTokens()
-		if inputTokens > 0 && c.opts.Budget != nil {
-			c.opts.Budget.RecordTokens(inputTokens)
-		}
-	}
-
 	c.opts.Observer.Observe(Event{
 		Kind: EventJudgeCall, Judge: active.Name(), Outcome: outcome,
-		Latency: latency, Suspects: len(suspects), InputTokens: inputTokens,
+		Latency: latency, Suspects: len(suspects),
 	})
 
 	if err != nil {

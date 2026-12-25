@@ -13,7 +13,7 @@ RUN go mod download
 
 COPY . .
 
-RUN for cmd in portcullis mockjev trafficgen demo-upstream; do \
+RUN for cmd in portcullis trafficgen demo-upstream; do \
         CGO_ENABLED=0 go build -trimpath \
             -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT}" \
             -o /out/${cmd} ./cmd/${cmd}; \
@@ -25,7 +25,6 @@ RUN apk add --no-cache ca-certificates tzdata && \
     addgroup -S demo && adduser -S demo -G demo
 
 COPY --from=builder /out/portcullis /usr/local/bin/portcullis
-COPY --from=builder /out/mockjev /usr/local/bin/mockjev
 COPY --from=builder /out/trafficgen /usr/local/bin/trafficgen
 COPY --from=builder /out/demo-upstream /usr/local/bin/demo-upstream
 
