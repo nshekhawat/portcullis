@@ -15,15 +15,17 @@ import (
 	"github.com/nshekhawat/portcullis/internal/config"
 	"github.com/nshekhawat/portcullis/internal/controller"
 	"github.com/nshekhawat/portcullis/internal/detect"
+	"github.com/nshekhawat/portcullis/internal/guard"
+	"github.com/nshekhawat/portcullis/internal/inspect"
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/judge/mock"
-	"github.com/nshekhawat/portcullis/internal/judge/openai"
+	"github.com/nshekhawat/portcullis/internal/judge/onnx"
 	"github.com/nshekhawat/portcullis/internal/judge/rules"
-	"github.com/nshekhawat/portcullis/internal/judge/typesafe"
 	"github.com/nshekhawat/portcullis/internal/metrics"
 	"github.com/nshekhawat/portcullis/internal/netx"
 	"github.com/nshekhawat/portcullis/internal/policy"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
+	"github.com/nshekhawat/portcullis/internal/scoring"
 	"github.com/nshekhawat/portcullis/internal/signals"
 	"github.com/nshekhawat/portcullis/internal/storage"
 )
@@ -38,7 +40,9 @@ type plane struct {
 	recorder    signals.Recorder
 	tierConfigs map[policy.Tier]policy.TierConfig
 	guardrails  controller.Guardrails
-	close       func()
+	// guard is nil when inspection is disabled, which it accepts.
+	guard *guard.Guard
+	close func()
 }
 
 // buildPlane assembles the signals, detection and judgment planes.
@@ -76,11 +80,18 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		return nil, err
 	}
 
-	primary, err := buildJudge(cfg, logger)
+	fallback, err := buildFallbackJudge(cfg, logger)
 	if err != nil {
 		return nil, err
 	}
-	fallback, err := buildFallbackJudge(cfg, logger)
+	// The scorer asks for early cycles and the controller reads its risks. The
+	// first request, and so the first call, only comes once both exist.
+	var ctrl *controller.Controller
+	classifier, err := buildClassifier(ctx, cfg, func() { ctrl.Trigger() }, logger)
+	if err != nil {
+		return nil, err
+	}
+	primary, err := buildJudge(cfg, classifier, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -101,36 +112,35 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		MaxSuspects: cfg.Detection.MaxSuspects,
 		MinScore:    cfg.Detection.MinScore,
 		MinRequests: cfg.Detection.MinRequests,
+		MinRisk:     scoring.SuspectRisk,
+		Interval:    cfg.Detection.Interval,
 		Allowlist:   cfg.Judgment.Guardrails.Allowlist,
 		HardEvidence: detect.HardEvidenceOptions{
 			RPSCeiling:      cfg.Detection.HardEvidence.RPSCeiling,
 			AuthFailRatio:   cfg.Detection.HardEvidence.AuthFailRatio,
+			ExploitRequests: cfg.Detection.HardEvidence.ExploitRequests,
 			ScannerPaths:    loadScannerPaths(cfg.Detection.HardEvidence.ScannerPathsFile, logger),
 			MinAuthAttempts: 10,
 		},
 	})
 
-	ctrl := controller.New(controller.Options{
+	ctrl = controller.New(controller.Options{
 		Mode:        controller.Mode(cfg.Judgment.Mode),
 		Interval:    cfg.Detection.Interval,
 		Judge:       primary,
 		Fallback:    fallback,
 		Timeout:     cfg.Judgment.Timeout,
+		Risks:       classifier.risks(),
 		Detector:    detector,
 		Aggregator:  aggregator,
 		Tiers:       tiers,
 		Policy:      &cfg.Judgment,
 		TierConfigs: tierConfigs,
 		Guardrails:  guardrails,
-		Budget: controller.NewBudget(
-			cfg.Judgment.Budget.MaxCallsPerMinute,
-			cfg.Judgment.Budget.MaxInputTokensPerDay,
-			clock.System(),
-		),
-		Breaker:  breaker,
-		Audit:    audit,
-		Observer: observer,
-		Logger:   logger,
+		Breaker:     breaker,
+		Audit:       audit,
+		Observer:    observer,
+		Logger:      logger,
 	})
 
 	runCtx, cancel := context.WithCancel(ctx)
@@ -160,6 +170,7 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		audit:       audit,
 		tierConfigs: tierConfigs,
 		guardrails:  guardrails,
+		guard:       buildGuard(cfg, ctrl, &guardrails, tiers, classifier, logger),
 		close: func() {
 			cancel()
 			select {
@@ -167,6 +178,7 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 			case <-time.After(5 * time.Second):
 				logger.Warn("controller did not stop within 5s")
 			}
+			classifier.close()
 			aggregator.Close()
 			if closeTiers != nil {
 				closeTiers()
@@ -267,147 +279,80 @@ func buildGuardrails(cfg config.JudgmentConfig) (controller.Guardrails, error) {
 	return guardrails, nil
 }
 
-// buildJudge constructs the configured primary judge.
-func buildJudge(cfg *config.Config, logger *zap.Logger) (judge.Judge, error) {
-	switch cfg.Judgment.Judge {
-	case config.JudgeRules:
-		return rules.New(), nil
-
-	case config.JudgeTypeSafe:
-		apiKey := os.Getenv(cfg.Judgment.TypeSafe.APIKeyEnv)
-		if apiKey == "" {
-			// Fail startup rather than quietly downgrading to the rules judge
-			// (M6): judgment.policy is tuned against the pinned model (spec
-			// §9), so a silent substitution would run tuned thresholds against
-			// an untuned judge while the process reports healthy. An operator
-			// who wants the rules judge should configure it, not get it by
-			// accident.
-			return nil, fmt.Errorf(
-				"judgment.judge is %q but %s is not set: refusing to silently fall back to the rules judge",
-				config.JudgeTypeSafe, cfg.Judgment.TypeSafe.APIKeyEnv)
-		}
-		return typesafe.New(typesafe.Options{
-			BaseURL:          cfg.Judgment.TypeSafe.BaseURL,
-			APIKey:           apiKey,
-			Model:            cfg.Judgment.TypeSafe.Model,
-			Timeout:          cfg.Judgment.Timeout,
-			SendSampledPaths: cfg.Judgment.TypeSafe.SendSampledPaths,
-		}), nil
-
-	case config.JudgeOpenAI:
-		return buildOpenAIJudge(cfg, "judgment.judge", logger)
-
-	case config.JudgeSystemOne:
-		return buildSystemOneJudge(cfg, "judgment.judge", logger)
-
-	case config.JudgeMock:
-		logger.Warn("the mock judge is for tests; it returns a fixed label")
-		return mock.NewWithLabel(judge.LabelLegitimateBurst, 0.5), nil
-
-	default:
-		return nil, fmt.Errorf("unknown judge %q", cfg.Judgment.Judge)
+// buildGuard constructs the per-request inspection, or nil when it is disabled.
+//
+// An exploit payload is refused only in enforce mode, and the same exemptions
+// apply as to every other escalation: allowlisted identities (G1) and
+// identities an operator pinned to normal (G6) are recorded, never refused.
+func buildGuard(
+	cfg *config.Config, ctrl *controller.Controller, guardrails *controller.Guardrails,
+	tiers policy.TierStore, classifier *classifier, logger *zap.Logger,
+) *guard.Guard {
+	if !cfg.Inspection.Enabled {
+		return nil
 	}
+	return guard.New(guard.Options{
+		Score: classifier.score(),
+		Inspector: inspect.New(inspect.Options{
+			MaxBodyBytes: cfg.Inspection.MaxBodyBytes,
+			ExemptPaths:  cfg.Inspection.ExemptPaths,
+		}),
+		Refuse: func(identity string) bool {
+			if ctrl.Mode() != controller.ModeEnforce || guardrails.IsAllowlisted(identity) {
+				return false
+			}
+			entry, ok := tiers.Lookup(identity, time.Now())
+			return !ok || entry.Source != "manual" || entry.Tier != policy.TierNormal
+		},
+		OnFinding: func(identity string, finding inspect.Finding, refused bool) {
+			metrics.DefaultMetrics.RecordFinding(finding.Rule, refused)
+			if refused {
+				ctrl.Trigger()
+			}
+			if finding.Threat.Blockable() {
+				logger.Info("exploit payload",
+					zap.String("identity_hash", controller.LogIdentity(identity)),
+					zap.String("rule", finding.Rule), zap.Bool("refused", refused))
+			}
+		},
+	})
+}
+
+// buildJudge constructs the configured primary judge.
+func buildJudge(cfg *config.Config, classifier *classifier, logger *zap.Logger) (judge.Judge, error) {
+	if classifier != nil {
+		return onnx.New(classifier.model.Version(), classifier.scorer.Err), nil
+	}
+	j, err := newJudge(cfg.Judgment.Judge, logger)
+	if err != nil {
+		return nil, fmt.Errorf("judgment.judge: %w", err)
+	}
+	return j, nil
 }
 
 // buildFallbackJudge constructs the fallback judge, if one is configured.
 func buildFallbackJudge(cfg *config.Config, logger *zap.Logger) (judge.Judge, error) {
-	switch cfg.Judgment.FallbackJudge {
-	case "":
+	if cfg.Judgment.FallbackJudge == "" {
 		return nil, nil
+	}
+	j, err := newJudge(cfg.Judgment.FallbackJudge, logger)
+	if err != nil {
+		return nil, fmt.Errorf("judgment.fallback_judge: %w", err)
+	}
+	return j, nil
+}
+
+// newJudge constructs a judge by its configured name.
+func newJudge(name string, logger *zap.Logger) (judge.Judge, error) {
+	switch name {
 	case config.JudgeRules:
 		return rules.New(), nil
-	case config.JudgeTypeSafe:
-		apiKey := os.Getenv(cfg.Judgment.TypeSafe.APIKeyEnv)
-		if apiKey == "" {
-			// Same reasoning as the primary judge (M6): a fallback that
-			// silently becomes "no fallback" is not a safe default, because
-			// the controller reads a nil fallback as "no judge available" and
-			// skips cycles entirely once the breaker opens. An operator who
-			// wants no fallback should leave fallback_judge empty, not set
-			// typesafe without a key.
-			return nil, fmt.Errorf(
-				"judgment.fallback_judge is %q but %s is not set", config.JudgeTypeSafe, cfg.Judgment.TypeSafe.APIKeyEnv)
-		}
-		return typesafe.New(typesafe.Options{
-			BaseURL: cfg.Judgment.TypeSafe.BaseURL,
-			APIKey:  apiKey,
-			Model:   cfg.Judgment.TypeSafe.Model,
-			Timeout: cfg.Judgment.Timeout,
-		}), nil
-	case config.JudgeOpenAI:
-		return buildOpenAIJudge(cfg, "judgment.fallback_judge", logger)
-	case config.JudgeSystemOne:
-		return buildSystemOneJudge(cfg, "judgment.fallback_judge", logger)
 	case config.JudgeMock:
 		logger.Warn("the mock judge is for tests; it returns a fixed label")
 		return mock.NewWithLabel(judge.LabelLegitimateBurst, 0.5), nil
 	default:
-		return nil, fmt.Errorf("unknown fallback judge %q", cfg.Judgment.FallbackJudge)
+		return nil, fmt.Errorf("unknown judge %q", name)
 	}
-}
-
-// buildOpenAIJudge constructs the OpenAI-compatible judge. Auth is optional: an
-// empty api_key_env sends no Authorization header, which is what a local LM
-// Studio or Ollama expects.
-func buildOpenAIJudge(cfg *config.Config, field string, logger *zap.Logger) (judge.Judge, error) {
-	oc := cfg.Judgment.OpenAI
-	apiKey, err := optionalAPIKey(field, config.JudgeOpenAI, "judgment.openai.api_key_env", oc.APIKeyEnv)
-	if err != nil {
-		return nil, err
-	}
-	if oc.Format == config.OpenAIFormatJevStyle {
-		logger.Info("openai-compatible judge in jevstyle format: the server must return top_logprobs",
-			zap.String("base_url", oc.BaseURL), zap.String("model", oc.Model))
-	} else {
-		logger.Info("openai-compatible judge: self-reported confidences are not calibrated; re-tune judgment.policy in shadow mode before enforcing",
-			zap.String("base_url", oc.BaseURL), zap.String("model", oc.Model))
-	}
-	return openai.New(openai.Options{
-		BaseURL:                oc.BaseURL,
-		APIKey:                 apiKey,
-		Model:                  oc.Model,
-		Format:                 oc.Format,
-		CalibrationTemperature: oc.CalibrationTemperature,
-		Timeout:                cfg.Judgment.Timeout,
-		SendSampledPaths:       oc.SendSampledPaths,
-		MaxSuspectsPerCall:     oc.MaxSuspectsPerCall,
-	}), nil
-}
-
-// buildSystemOneJudge constructs a System One client for a server other than
-// TypeSafe. Auth works as for the openai judge: optional, but a named variable
-// must be set.
-func buildSystemOneJudge(cfg *config.Config, field string, logger *zap.Logger) (judge.Judge, error) {
-	sc := cfg.Judgment.SystemOne
-	apiKey, err := optionalAPIKey(field, config.JudgeSystemOne, "judgment.systemone.api_key_env", sc.APIKeyEnv)
-	if err != nil {
-		return nil, err
-	}
-	logger.Info("systemone judge: judgment.policy is tuned against TypeSafe's Jev; re-tune in shadow mode before enforcing",
-		zap.String("base_url", sc.BaseURL), zap.String("model", sc.Model))
-	return typesafe.NewSystemOne(typesafe.Options{
-		BaseURL:            sc.BaseURL,
-		APIKey:             apiKey,
-		Model:              sc.Model,
-		Timeout:            cfg.Judgment.Timeout,
-		SendSampledPaths:   sc.SendSampledPaths,
-		MaxSuspectsPerCall: sc.MaxSuspectsPerCall,
-	}), nil
-}
-
-// optionalAPIKey reads a bearer token for a judge whose auth is optional. An
-// empty envName means no auth. A named variable that is unset is an error, for
-// the same reason as the typesafe judge (M6): the operator asked for auth, and
-// silently dropping it would only surface later as a stream of 401s.
-func optionalAPIKey(field, judgeName, keyField, envName string) (string, error) {
-	if envName == "" {
-		return "", nil
-	}
-	if key := os.Getenv(envName); key != "" {
-		return key, nil
-	}
-	return "", fmt.Errorf("%s is %q but %s is not set (leave %s empty for a server without auth)",
-		field, judgeName, envName, keyField)
 }
 
 // loadScannerPaths reads an optional scanner-path override file, one path per

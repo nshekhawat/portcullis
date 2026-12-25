@@ -462,3 +462,35 @@ func deterministicWindows() []signals.IdentityWindow {
 	}
 	return windows
 }
+
+// TestSelect_RiskMakesASuspect checks that a slow attacker the classifier has
+// caught is judged without reaching the minimum of traffic or score.
+func TestSelect_RiskMakesASuspect(t *testing.T) {
+	d := NewDetector(Options{MinRequests: 20, MinScore: 50})
+	risky := testWindow("203.0.113.1", 4, longSpan)
+	risky.Risk = 0.75
+	harmless := testWindow("203.0.113.2", 4, longSpan)
+	harmless.Risk = 0.5
+
+	got := d.Select([]signals.IdentityWindow{risky, harmless}, nil, testNow())
+	require.Len(t, got, 1)
+	assert.Equal(t, "203.0.113.1", got[0].Identity)
+	assert.InDelta(t, 0.75, got[0].Risk, 1e-9)
+	assert.Empty(t, got[0].Evidence, "a model's opinion is not hard evidence")
+}
+
+// TestSelect_EarlyCyclesDoNotFeedBaselines checks that cycles run between ticks
+// neither fill baselines with copies of one moment nor age them.
+func TestSelect_EarlyCyclesDoNotFeedBaselines(t *testing.T) {
+	d := NewDetector(Options{Interval: 10 * time.Second})
+	windows := []signals.IdentityWindow{testWindow("203.0.113.1", 100, longSpan)}
+	now := testNow()
+	d.Select(windows, nil, now)
+	for i := range 9 {
+		d.Select(windows, nil, now.Add(time.Duration(i)*400*time.Millisecond))
+	}
+	assert.Equal(t, 1, d.stats["203.0.113.1"].count)
+	assert.Equal(t, uint64(1), d.cycle)
+	d.Select(windows, nil, now.Add(10*time.Second))
+	assert.Equal(t, 2, d.stats["203.0.113.1"].count)
+}

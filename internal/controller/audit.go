@@ -32,6 +32,7 @@ type DecisionRecord struct {
 	SuspectID  string                  `json:"suspect_id"`
 	Score      float64                 `json:"score"`
 	Evidence   []string                `json:"evidence,omitempty"`
+	Risk       float64                 `json:"model_risk,omitempty"`
 	Features   detect.SemanticFeatures `json:"features"`
 	Judge      string                  `json:"judge"`
 	Model      string                  `json:"model,omitempty"`
@@ -89,6 +90,12 @@ func (r *AuditRing) Add(rec DecisionRecord) {
 func (r *AuditRing) Len() int {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.size()
+}
+
+// size is Len for callers that already hold the lock. Taking a read lock twice
+// deadlocks as soon as a writer queues between the two.
+func (r *AuditRing) size() int {
 	if r.full {
 		return len(r.buf)
 	}
@@ -100,8 +107,9 @@ func (r *AuditRing) List(f Filter) []DecisionRecord {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	out := make([]DecisionRecord, 0, r.Len())
-	for i := 0; i < r.Len(); i++ {
+	size := r.size()
+	out := make([]DecisionRecord, 0, size)
+	for i := range size {
 		// Walk backwards from the most recently written slot.
 		idx := (r.next - 1 - i + len(r.buf)*2) % len(r.buf)
 		rec := r.buf[idx]

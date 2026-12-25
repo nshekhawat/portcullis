@@ -11,6 +11,7 @@ import (
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/policy"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
+	"github.com/nshekhawat/portcullis/internal/scoring"
 )
 
 func TestConfidenceBand(t *testing.T) {
@@ -37,25 +38,24 @@ func TestControllerObserver_RecordsEvents(t *testing.T) {
 	m := newTestMetrics()
 	o := NewControllerObserver(m)
 
-	o.Observe(controller.Event{Kind: controller.EventJudgeCall, Judge: "rules", Outcome: controller.OutcomeOK, Latency: 120 * time.Millisecond, Suspects: 3, InputTokens: 900})
+	o.Observe(controller.Event{Kind: controller.EventJudgeCall, Judge: "rules", Outcome: controller.OutcomeOK, Latency: 120 * time.Millisecond, Suspects: 3})
 	o.Observe(controller.Event{Kind: controller.EventJudgeCall, Judge: "rules", Outcome: controller.OutcomeTimeout})
 	o.Observe(controller.Event{Kind: controller.EventVerdict, Label: judge.LabelL7Flood, Confidence: 0.93})
 	o.Observe(controller.Event{Kind: controller.EventVerdict, Label: judge.LabelScraper, Confidence: 0.7})
 	o.Observe(controller.Event{Kind: controller.EventTierTransition, From: policy.TierNormal, To: policy.TierBlock, Source: "judge:rules"})
 	o.Observe(controller.Event{Kind: controller.EventGuardrailTrip, Guardrail: controller.GuardrailBlastRadius})
-	o.Observe(controller.Event{Kind: controller.EventBreakerState, Judge: "typesafe", BreakerState: controller.BreakerOpen})
+	o.Observe(controller.Event{Kind: controller.EventBreakerState, Judge: "mock", BreakerState: controller.BreakerOpen})
 	o.Observe(controller.Event{Kind: controller.EventSuspectsSelected, Count: 4})
 	o.Observe(controller.Event{Kind: controller.EventCycle, Duration: 30 * time.Millisecond})
 	o.Observe(controller.Event{Kind: controller.EventActiveTiers, To: policy.TierBlock, Count: 7})
 
 	assert.Equal(t, float64(1), testutil.ToFloat64(m.JudgeRequests.WithLabelValues("rules", "ok")))
 	assert.Equal(t, float64(1), testutil.ToFloat64(m.JudgeRequests.WithLabelValues("rules", "timeout")))
-	assert.Equal(t, float64(900), testutil.ToFloat64(m.JudgeInputTokens))
 	assert.Equal(t, float64(1), testutil.ToFloat64(m.Verdicts.WithLabelValues("l7_flood", bandVeryHigh)))
 	assert.Equal(t, float64(1), testutil.ToFloat64(m.Verdicts.WithLabelValues("scraper", bandMedium)))
 	assert.Equal(t, float64(1), testutil.ToFloat64(m.TierTransitions.WithLabelValues("normal", "block", "judge:rules")))
 	assert.Equal(t, float64(1), testutil.ToFloat64(m.GuardrailTrips.WithLabelValues(controller.GuardrailBlastRadius)))
-	assert.Equal(t, float64(2), testutil.ToFloat64(m.BreakerState.WithLabelValues("typesafe")))
+	assert.Equal(t, float64(2), testutil.ToFloat64(m.BreakerState.WithLabelValues("mock")))
 	assert.Equal(t, float64(4), testutil.ToFloat64(m.SuspectsSelected))
 	assert.Equal(t, float64(7), testutil.ToFloat64(m.ActiveTiers.WithLabelValues("block")))
 }
@@ -114,4 +114,27 @@ func TestObservers_DefaultToGlobalMetrics(t *testing.T) {
 	assert.NotNil(t, NewControllerObserver(nil))
 	assert.NotNil(t, NewSignalsObserver(nil))
 	assert.NotNil(t, NewDecisionRecorder(nil))
+}
+
+func TestRecordFinding(t *testing.T) {
+	m := newTestMetrics()
+	m.RecordFinding("sqli_union", true)
+	m.RecordFinding("sqli_union", false)
+	m.RecordFinding("sqli_union", false)
+
+	assert.Equal(t, float64(1), testutil.ToFloat64(m.InspectionFindings.WithLabelValues("sqli_union", "refused")))
+	assert.Equal(t, float64(2), testutil.ToFloat64(m.InspectionFindings.WithLabelValues("sqli_union", "recorded")))
+}
+
+func TestScoringObserver(t *testing.T) {
+	m := newTestMetrics()
+	o := NewScoringObserver(m)
+	o.RecordScored(scoring.ResultClean)
+	o.RecordScored(scoring.ResultDropped)
+	o.RecordScored(scoring.ResultDropped)
+	o.RecordInference(4 * time.Millisecond)
+
+	assert.Equal(t, float64(2), testutil.ToFloat64(m.ModelRequests.WithLabelValues("dropped")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(m.ModelRequests.WithLabelValues("clean")))
+	assert.Equal(t, 1, testutil.CollectAndCount(m.ModelInference))
 }

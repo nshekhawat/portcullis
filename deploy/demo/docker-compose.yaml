@@ -1,5 +1,5 @@
-# Portcullis demo stack: two gateway replicas behind nginx, an upstream, a fake
-# TypeSafe judge, Redis for shared state, and the traffic generator.
+# Portcullis demo stack: two gateway replicas behind nginx, an upstream,
+# Redis for shared state, and the traffic generator.
 #
 #   docker compose -f deploy/demo/docker-compose.yaml up --build
 #   docker compose -f deploy/demo/docker-compose.yaml --profile observability up
@@ -30,18 +30,15 @@ services:
       retries: 10
     networks: [demo]
 
-  mockjev:
+  # Downloads the request classifier once, for both gateways.
+  model:
     build:
       context: ../..
       dockerfile: deploy/demo/Dockerfile
-    command: ["mockjev", "-addr", ":8099", "-latency", "120ms", "-jitter", "60ms", "-rate-limit-rpm", "1200"]
-    ports:
-      - "8099:8099"   # the chaos switch, for make demo-outage
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8099/healthz"]
-      interval: 3s
-      timeout: 3s
-      retries: 10
+    command: ["portcullis", "model", "pull", "-config", "/etc/portcullis/config.yaml"]
+    volumes:
+      - ./portcullis-gateway.yaml:/etc/portcullis/config.yaml:ro
+      - model:/var/lib/portcullis/model
     networks: [demo]
 
   gateway-a:
@@ -53,18 +50,15 @@ services:
       - "8001:8081"   # the admin API, for `portcullis admin` and make demo
     environment:
       - PORTCULLIS_ADMIN_TOKENS=demo-admin-token
-      - TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-demo-key}
       - PORTCULLIS_JUDGMENT_MODE=${PORTCULLIS_JUDGMENT_MODE:-shadow}
-      - PORTCULLIS_JUDGMENT_JUDGE=${PORTCULLIS_JUDGMENT_JUDGE:-typesafe}
-      - PORTCULLIS_JUDGMENT_TYPESAFE_BASE_URL=${TYPESAFE_BASE_URL:-http://mockjev:8099}
-      - PORTCULLIS_JUDGMENT_TYPESAFE_API_KEY_ENV=TYPESAFE_API_KEY
-      - PORTCULLIS_JUDGMENT_TYPESAFE_MODEL=${TYPESAFE_MODEL:-jev-1.13.0}
+      - PORTCULLIS_JUDGMENT_JUDGE=${PORTCULLIS_JUDGMENT_JUDGE:-onnx}
     volumes:
       - ./portcullis-gateway.yaml:/etc/portcullis/config.yaml:ro
+      - model:/var/lib/portcullis/model:ro
     depends_on:
+      model: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       upstream: { condition: service_healthy }
-      mockjev: { condition: service_healthy }
     networks: [demo]
 
   gateway-b:
@@ -74,18 +68,15 @@ services:
     command: ["portcullis", "gateway", "-config", "/etc/portcullis/config.yaml"]
     environment:
       - PORTCULLIS_ADMIN_TOKENS=demo-admin-token
-      - TYPESAFE_API_KEY=${TYPESAFE_API_KEY:-demo-key}
       - PORTCULLIS_JUDGMENT_MODE=${PORTCULLIS_JUDGMENT_MODE:-shadow}
-      - PORTCULLIS_JUDGMENT_JUDGE=${PORTCULLIS_JUDGMENT_JUDGE:-typesafe}
-      - PORTCULLIS_JUDGMENT_TYPESAFE_BASE_URL=${TYPESAFE_BASE_URL:-http://mockjev:8099}
-      - PORTCULLIS_JUDGMENT_TYPESAFE_API_KEY_ENV=TYPESAFE_API_KEY
-      - PORTCULLIS_JUDGMENT_TYPESAFE_MODEL=${TYPESAFE_MODEL:-jev-1.13.0}
+      - PORTCULLIS_JUDGMENT_JUDGE=${PORTCULLIS_JUDGMENT_JUDGE:-onnx}
     volumes:
       - ./portcullis-gateway.yaml:/etc/portcullis/config.yaml:ro
+      - model:/var/lib/portcullis/model:ro
     depends_on:
+      model: { condition: service_completed_successfully }
       redis: { condition: service_healthy }
       upstream: { condition: service_healthy }
-      mockjev: { condition: service_healthy }
     networks: [demo]
 
   nginx:
@@ -129,6 +120,9 @@ services:
       - "3000:3000"
     profiles: [observability]
     networks: [demo]
+
+volumes:
+  model:
 
 networks:
   demo:

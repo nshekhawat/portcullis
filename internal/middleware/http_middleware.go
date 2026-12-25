@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 
+	"github.com/nshekhawat/portcullis/internal/guard"
 	"github.com/nshekhawat/portcullis/internal/netx"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
 	"github.com/nshekhawat/portcullis/internal/signals"
@@ -67,6 +68,10 @@ type RateLimitConfig struct {
 	// rate-limit resource stays a bounded configured name; the observation route
 	// is what detection uses for diversity, so a proxy can report the path here.
 	RouteOf func(*gin.Context) string
+
+	// Guard, when set, inspects each admitted request and refuses exploit
+	// payloads with a 403 before the handler runs.
+	Guard *guard.Guard
 }
 
 // ClientIP resolves the originating client address for a request.
@@ -191,27 +196,34 @@ func RateLimitMiddleware(limiter *ratelimiter.RateLimiter, config *RateLimitConf
 			// Denied requests are the interesting ones: record them too, with
 			// the denial status already written.
 			if record != nil {
-				record(c, key, resource, decision.Allowed)
+				record(c, key, resource, false, &guard.Check{})
 			}
 			return
 		}
 
-		c.Next()
+		// Only admitted requests are inspected: the limiter has already dealt
+		// with the rest, and a flood must not buy inspection time.
+		check := config.Guard.Inspect(key, c.Request)
+		if check.Refused {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "request refused"})
+		} else {
+			c.Next()
+		}
 		if record != nil {
-			record(c, key, resource, decision.Allowed)
+			record(c, key, resource, !check.Refused, &check)
 		}
 	}
 }
 
 // recorder observes one finished request.
-type recorder func(c *gin.Context, identity, route string, allowed bool)
+type recorder func(c *gin.Context, identity, route string, allowed bool, check *guard.Check)
 
 // newRecorder adapts a signals recorder to the middleware's per-request state.
 //
 // It runs after the handler so the status code is known. The recorder itself
 // must not block, which is what keeps this off the latency path.
 func newRecorder(rec signals.Recorder, routeOf func(*gin.Context) string) recorder {
-	return func(c *gin.Context, identity, route string, allowed bool) {
+	return func(c *gin.Context, identity, route string, allowed bool, check *guard.Check) {
 		if routeOf != nil {
 			route = routeOf(c)
 		}
@@ -229,6 +241,7 @@ func newRecorder(rec signals.Recorder, routeOf func(*gin.Context) string) record
 			Status:   status,
 			UAFamily: signals.ClassifyUA(c.GetHeader("User-Agent")),
 			Allowed:  allowed,
+			Threat:   check.Finish(status),
 			At:       time.Now(),
 		})
 	}

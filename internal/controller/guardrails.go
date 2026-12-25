@@ -184,7 +184,14 @@ func (g *Guardrails) Apply(in Input) Outcome {
 			applied = append(applied, GuardrailBlastRadius)
 		}
 		if g.MaxNonNormalFraction > 0 && in.ActiveIdentities > 0 {
-			fraction := float64(in.NonNormalIdentities) / float64(in.ActiveIdentities)
+			// The suspect itself does not count. Otherwise one identity on watch
+			// would already exceed the limit of any small population and could
+			// never be escalated further.
+			others := in.NonNormalIdentities
+			if current > policy.TierNormal {
+				others--
+			}
+			fraction := float64(others) / float64(in.ActiveIdentities)
 			if fraction > g.MaxNonNormalFraction {
 				target = current
 				applied = append(applied, GuardrailBlastRadius)

@@ -40,6 +40,16 @@ jobs:
           - goos: linux
             goarch: arm64
             suffix: ""
+          # The builds above need glibc, for ONNX Runtime. These run anywhere,
+          # Alpine and scratch images included, without the model.
+          - goos: linux
+            goarch: amd64
+            suffix: "-static"
+            tags: nomodel
+          - goos: linux
+            goarch: arm64
+            suffix: "-static"
+            tags: nomodel
           - goos: linux
             goarch: "386"
             suffix: ""
@@ -97,7 +107,7 @@ jobs:
           fi
           BINARY_NAME="${BINARY_NAME}${{ matrix.suffix }}"
 
-          go build -trimpath \
+          go build -trimpath -tags "${{ matrix.tags }}" \
             -ldflags="-s -w -X main.version=${{ steps.version.outputs.VERSION }} -X main.commit=${{ github.sha }}" \
             -o "dist/${BINARY_NAME}" \
             ./cmd/portcullis
@@ -105,7 +115,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: portcullis-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
+          name: portcullis-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}${{ matrix.tags && '-static' || '' }}
           path: dist/
           retention-days: 1
 
@@ -210,6 +220,7 @@ jobs:
 
             ```bash
             docker run -p 8080:8080 -p 9090:9090 \
+              -v portcullis-model:/var/lib/portcullis/model \
               ghcr.io/${{ github.repository }}:${{ steps.version.outputs.VERSION }}
             ```
 

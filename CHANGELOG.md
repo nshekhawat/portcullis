@@ -9,6 +9,76 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Nothing yet.
 
+## [2.0.0] - 2026-12-25
+
+Portcullis now refuses exploit payloads itself and recognizes
+attackers with a model that runs inside the process. Remote judges are gone.
+
+### Breaking
+
+- **The `typesafe`, `systemone` and `openai` judges are removed**, together with
+  `mockjev` and `make demo-outage`. A configuration that names one of them fails
+  at startup with a message that says what to use instead. The sections
+  `judgment.typesafe`, `judgment.systemone`, `judgment.openai` and
+  `judgment.budget` are ignored and reported as deprecated.
+- **`judgment.judge` defaults to `onnx`**, which needs the model files. Run
+  `portcullis model pull` once (about 90 MB), or set
+  `judgment.model.auto_pull: true`. The container image downloads them on first
+  start. To run without the model, set `judge: rules`.
+- **Requests can be refused with `403`.** Inspection is on by default. In
+  `enforce` mode it refuses requests that carry an exploit payload. If you
+  already enforce, watch `portcullis_inspection_findings_total` in `shadow` mode
+  first, and list endpoints that accept code by design in
+  `inspection.exempt_paths`.
+- **The Linux amd64 and arm64 binaries need glibc.** On Alpine and in `scratch`
+  images use the new `-static` builds, which have no model support.
+- **More memory.** Plan for 150–250 MB per process with the model, against about
+  30 MB before. The Kubernetes requests and limits are raised accordingly.
+- **Metrics.** `judge_input_tokens_total` and the outcome `budget_skipped` are
+  removed.
+
+### Added
+
+- **Inspection** of the path, query, headers and textual body of every admitted
+  request: SQL, command, template and script injection, traversal, SSRF, XXE,
+  unsigned tokens, secret files and attack tools. Configured under `inspection`.
+- **A local request classifier** (ONNX) that scores requests after they have been
+  answered. A client that keeps sending different suspicious requests becomes a
+  suspect and is slowed down step by step. The model alone never blocks anyone.
+  Configured under `judgment.model`.
+- **`portcullis model pull`** downloads the model and ONNX Runtime and checks them
+  against digests compiled into the binary. **`portcullis model check`** scores
+  requests and names the rule each one matches.
+- **Hard evidence**: `exploit_payload`, `attack_tool`, `path_brute_force` and
+  `id_enumeration`.
+- **Early detection cycles** in `enforce` mode, so an attacker is dealt with about
+  a second after a refused payload instead of at the next interval.
+- Metrics `inspection_findings_total`, `model_requests_total` and
+  `model_inference_seconds`, the field `model_risk` in decision records, and two
+  Grafana panels.
+- An `artex` traffic scenario that plays an attack agent, in the demo and the
+  end-to-end tests.
+- `-static` release builds for Linux amd64 and arm64.
+- Dependencies: `github.com/shota3506/onnxruntime-purego`, which loads ONNX
+  Runtime without cgo, and `golang.org/x/text`, previously indirect.
+
+### Changed
+
+- **The blast-radius guardrail (G5) no longer counts the suspect itself.** With
+  fewer than 50 active clients, a single attacker used up the 2% limit alone and
+  never got past `watch`.
+- The container image is based on `distroless/cc-debian12`, because ONNX Runtime
+  needs glibc.
+
+### Fixed
+
+- **The controller could stop for good.** Reading `/v1/admin/decisions` at the
+  moment a decision was recorded could deadlock the audit log, and with it all
+  further tier changes. This affects 1.x as well.
+- **The published arm64 images contained an x86-64 binary**, so they did not start
+  on arm64 machines without emulation. This affects the images up to 1.0.4.
+- `make demo` reused an outdated traffic generator image.
+
 ## [1.0.4] - 2026-12-20
 
 ### Changed
@@ -351,7 +421,8 @@ The following come from the post-implementation review in
 - `TestAggregatePrefixes` was order-dependent and could observe a snapshot
   between an observation's two shard-locked writes (M7).
 
-[Unreleased]: https://github.com/nshekhawat/portcullis/compare/v1.0.4...HEAD
+[Unreleased]: https://github.com/nshekhawat/portcullis/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/nshekhawat/portcullis/compare/v1.0.4...v2.0.0
 [1.0.4]: https://github.com/nshekhawat/portcullis/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/nshekhawat/portcullis/compare/v1.0.2...v1.0.3
 [1.0.2]: https://github.com/nshekhawat/portcullis/compare/v1.0.1...v1.0.2

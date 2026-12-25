@@ -49,6 +49,30 @@ func TestRules_Classify(t *testing.T) {
 			wantConfid: 0.9,
 		},
 		{
+			name:       "exploit payloads outrank everything",
+			suspect:    suspect("s00", detect.SemanticFeatures{}, detect.EvidenceScannerPaths, detect.EvidenceExploitPayload),
+			wantLabel:  judge.LabelVulnerabilityScanner,
+			wantConfid: 0.95,
+		},
+		{
+			name:       "an attack tool names itself",
+			suspect:    suspect("s00", detect.SemanticFeatures{}, detect.EvidenceAttackTool),
+			wantLabel:  judge.LabelVulnerabilityScanner,
+			wantConfid: 0.95,
+		},
+		{
+			name:       "guessing paths is scanning",
+			suspect:    suspect("s00", detect.SemanticFeatures{}, detect.EvidencePathBruteForce),
+			wantLabel:  judge.LabelVulnerabilityScanner,
+			wantConfid: 0.85,
+		},
+		{
+			name:       "walking identifiers is enumeration",
+			suspect:    suspect("s00", detect.SemanticFeatures{}, detect.EvidenceIDEnumeration),
+			wantLabel:  judge.LabelAPIEnumeration,
+			wantConfid: 0.8,
+		},
+		{
 			name:       "auth fail evidence is credential stuffing",
 			suspect:    suspect("s00", detect.SemanticFeatures{}, detect.EvidenceAuthFailRatioHigh),
 			wantLabel:  judge.LabelCredentialStuffing,
@@ -225,9 +249,12 @@ func TestRules_TableOrder(t *testing.T) {
 		label      judge.Label
 		confidence float64
 	}{
+		{judge.LabelVulnerabilityScanner, 0.95},
 		{judge.LabelVulnerabilityScanner, 0.9},
 		{judge.LabelCredentialStuffing, 0.85},
 		{judge.LabelL7Flood, 0.85},
+		{judge.LabelAPIEnumeration, 0.8},
+		{judge.LabelVulnerabilityScanner, 0.85},
 		{judge.LabelScraper, 0.75},
 		{judge.LabelMisbehavingClient, 0.75},
 		{judge.LabelBenignCrawler, 0.6},
@@ -261,7 +288,7 @@ func TestRules_Judge(t *testing.T) {
 		SuspectID:     "s00",
 		Label:         judge.LabelVulnerabilityScanner,
 		Confidence:    0.9,
-		Probabilities: probabilities(judge.LabelVulnerabilityScanner, 0.9),
+		Probabilities: judge.Spread(judge.LabelVulnerabilityScanner, 0.9),
 		Judge:         "rules",
 		Model:         "",
 	}, got[0])
@@ -280,7 +307,7 @@ func TestRules_ProbabilitiesSumToOne(t *testing.T) {
 
 	for _, r := range ruleTable {
 		t.Run(string(r.label), func(t *testing.T) {
-			p := probabilities(r.label, r.confidence)
+			p := judge.Spread(r.label, r.confidence)
 			require.Len(t, p, len(labels))
 
 			var sum float64

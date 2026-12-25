@@ -23,6 +23,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.uber.org/zap"
 
+	"github.com/nshekhawat/portcullis/internal/guard"
 	"github.com/nshekhawat/portcullis/internal/metrics"
 	"github.com/nshekhawat/portcullis/internal/middleware"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
@@ -68,6 +69,8 @@ type Config struct {
 
 	// Signals receives one observation per request; it is optional.
 	Signals signals.Recorder
+	// Guard inspects requests before they are proxied; it is optional.
+	Guard *guard.Guard
 	// Metrics is the metrics registry to record into; it is optional.
 	Metrics *metrics.Metrics
 	// Store, when set, is pinged by /ready so readiness reflects storage
@@ -230,6 +233,7 @@ func (g *Gateway) buildProxyEngine() *gin.Engine {
 			return signals.SanitizePath(c.Request.URL.Path)
 		},
 		Signals: g.config.Signals,
+		Guard:   g.config.Guard,
 	}
 	engine.Use(middleware.RateLimitMiddleware(g.limiter, limitConfig, g.logger))
 

@@ -7,7 +7,9 @@ import (
 
 	"github.com/spf13/viper"
 
+	"github.com/nshekhawat/portcullis/internal/inspect"
 	"github.com/nshekhawat/portcullis/internal/judge"
+	"github.com/nshekhawat/portcullis/internal/model"
 	"github.com/nshekhawat/portcullis/internal/policy"
 )
 
@@ -20,18 +22,30 @@ const (
 
 // Judge implementations.
 const (
-	JudgeRules     = "rules"
-	JudgeTypeSafe  = "typesafe"
-	JudgeMock      = "mock"
-	JudgeOpenAI    = "openai"
-	JudgeSystemOne = "systemone"
+	JudgeONNX  = "onnx"
+	JudgeRules = "rules"
+	JudgeMock  = "mock"
 )
 
-// Prompt formats of the openai judge.
-const (
-	OpenAIFormatJSONSchema = "json_schema"
-	OpenAIFormatJevStyle   = "jevstyle"
-)
+// removedJudges are the remote judges dropped in 2.0.0. They are still
+// recognized by name so an upgraded deployment gets told what to do instead of
+// a bare "invalid judge".
+var removedJudges = map[string]bool{"typesafe": true, "systemone": true, "openai": true}
+
+// removedJudgmentKeys are the judgment settings dropped with those judges. They
+// are ignored, and reported as deprecated so the operator can delete them.
+var removedJudgmentKeys = []string{"judgment.typesafe", "judgment.systemone", "judgment.openai", "judgment.budget"}
+
+// InspectionConfig configures the inspection of single requests. Whether an
+// exploit payload is refused or only recorded follows judgment.mode.
+type InspectionConfig struct {
+	Enabled bool `mapstructure:"enabled"`
+	// MaxBodyBytes caps how much of a textual body is inspected. Negative
+	// disables body inspection.
+	MaxBodyBytes int `mapstructure:"max_body_bytes"`
+	// ExemptPaths are path prefixes that are never inspected.
+	ExemptPaths []string `mapstructure:"exempt_paths"`
+}
 
 // SignalsConfig configures the observation pipeline.
 type SignalsConfig struct {
@@ -56,6 +70,7 @@ type DetectionConfig struct {
 type HardEvidenceConfig struct {
 	RPSCeiling       float64 `mapstructure:"rps_ceiling"`
 	AuthFailRatio    float64 `mapstructure:"auth_fail_ratio"`
+	ExploitRequests  int     `mapstructure:"exploit_requests"`
 	ScannerPathsFile string  `mapstructure:"scanner_paths_file"`
 }
 
@@ -65,11 +80,8 @@ type JudgmentConfig struct {
 	Judge          string                       `mapstructure:"judge"`
 	FallbackJudge  string                       `mapstructure:"fallback_judge"`
 	Timeout        time.Duration                `mapstructure:"timeout"`
-	Budget         BudgetConfig                 `mapstructure:"budget"`
 	CircuitBreaker CircuitBreakerConfig         `mapstructure:"circuit_breaker"`
-	TypeSafe       TypeSafeConfig               `mapstructure:"typesafe"`
-	OpenAI         OpenAIConfig                 `mapstructure:"openai"`
-	SystemOne      SystemOneConfig              `mapstructure:"systemone"`
+	Model          ModelConfig                  `mapstructure:"model"`
 	Policy         map[string][]PolicyRule      `mapstructure:"policy"`
 	MinConfidence  float64                      `mapstructure:"min_confidence_to_act"`
 	Tiers          map[string]policy.TierConfig `mapstructure:"tiers"`
@@ -77,61 +89,30 @@ type JudgmentConfig struct {
 	Audit          AuditConfig                  `mapstructure:"audit"`
 }
 
-// BudgetConfig bounds judge usage.
-type BudgetConfig struct {
-	MaxCallsPerMinute    int   `mapstructure:"max_calls_per_minute"`
-	MaxInputTokensPerDay int64 `mapstructure:"max_input_tokens_per_day"`
+// ModelConfig configures the local request classifier.
+type ModelConfig struct {
+	// Dir holds the model files. Empty means a directory in the user's cache.
+	Dir string `mapstructure:"dir"`
+	// Precision selects the encoder: "default" or "int8".
+	Precision string `mapstructure:"precision"`
+	// Library is the path of the ONNX Runtime library. Empty means the one in
+	// Dir, or else the one the system finds.
+	Library string `mapstructure:"library"`
+	// AutoPull downloads missing files at startup instead of refusing to start.
+	AutoPull bool `mapstructure:"auto_pull"`
+	// Source is a directory URL that replaces the default download addresses.
+	Source string `mapstructure:"source"`
+	// Workers is how many requests are scored at once, and so how many CPU
+	// cores the model may use.
+	Workers int `mapstructure:"workers"`
+	// Threshold is the score from which a request counts as suspicious.
+	Threshold float64 `mapstructure:"threshold"`
 }
 
 // CircuitBreakerConfig configures the in-house breaker.
 type CircuitBreakerConfig struct {
 	Failures int           `mapstructure:"failures"`
 	OpenFor  time.Duration `mapstructure:"open_for"`
-}
-
-// TypeSafeConfig configures the TypeSafe System One judge.
-type TypeSafeConfig struct {
-	BaseURL          string `mapstructure:"base_url"`
-	APIKeyEnv        string `mapstructure:"api_key_env"`
-	Model            string `mapstructure:"model"`
-	SendSampledPaths bool   `mapstructure:"send_sampled_paths"`
-}
-
-// OpenAIConfig configures the judge for self-hosted or third-party models that
-// speak the OpenAI chat-completions API (LM Studio, Ollama, vLLM, ...).
-type OpenAIConfig struct {
-	// BaseURL is scheme, host, port and API version, such as
-	// http://localhost:1234/v1.
-	BaseURL string `mapstructure:"base_url"`
-	// APIKeyEnv names the environment variable holding a bearer token. Empty
-	// means the server needs no auth and no Authorization header is sent.
-	APIKeyEnv string `mapstructure:"api_key_env"`
-	Model     string `mapstructure:"model"`
-	// Format is how the model is asked: json_schema for a general chat model,
-	// or jevstyle for a Jev-style decision model read through token logprobs.
-	Format string `mapstructure:"format"`
-	// CalibrationTemperature divides the option-letter logits in the jevstyle
-	// format. 1 (the default) suits builds that fold calibration into the
-	// weights.
-	CalibrationTemperature float64 `mapstructure:"calibration_temperature"`
-	SendSampledPaths       bool    `mapstructure:"send_sampled_paths"`
-	MaxSuspectsPerCall     int     `mapstructure:"max_suspects_per_call"`
-}
-
-// SystemOneConfig configures a System One-compatible server other than
-// TypeSafe, such as a self-hosted jev-style server. Unlike the typesafe block,
-// auth and model are optional.
-type SystemOneConfig struct {
-	BaseURL string `mapstructure:"base_url"`
-	// APIKeyEnv names the environment variable holding a bearer token. Empty
-	// means no Authorization header.
-	APIKeyEnv string `mapstructure:"api_key_env"`
-	// Model is sent when set; empty lets the server use its own.
-	Model            string `mapstructure:"model"`
-	SendSampledPaths bool   `mapstructure:"send_sampled_paths"`
-	// MaxSuspectsPerCall bounds one request, at most 25. The default of 1
-	// suits small local models, which confuse suspects in a shared state.
-	MaxSuspectsPerCall int `mapstructure:"max_suspects_per_call"`
 }
 
 // PolicyRule maps a label and confidence floor onto a tier.
@@ -156,6 +137,11 @@ type AuditConfig struct {
 	Log      bool `mapstructure:"log"`
 }
 
+// DefaultInspectionConfig returns the default inspection settings.
+func DefaultInspectionConfig() InspectionConfig {
+	return InspectionConfig{Enabled: true, MaxBodyBytes: inspect.DefaultMaxBodyBytes}
+}
+
 // DefaultSignalsConfig returns the default observation settings.
 func DefaultSignalsConfig() SignalsConfig {
 	return SignalsConfig{
@@ -176,8 +162,9 @@ func DefaultDetectionConfig() DetectionConfig {
 		MinScore:    3.0,
 		MinRequests: 20,
 		HardEvidence: HardEvidenceConfig{
-			RPSCeiling:    50,
-			AuthFailRatio: 0.8,
+			RPSCeiling:      50,
+			AuthFailRatio:   0.8,
+			ExploitRequests: 3,
 		},
 	}
 }
@@ -185,36 +172,14 @@ func DefaultDetectionConfig() DetectionConfig {
 // DefaultJudgmentConfig returns the default judgment settings.
 func DefaultJudgmentConfig() JudgmentConfig {
 	return JudgmentConfig{
-		Mode:          ModeShadow,
-		Judge:         JudgeRules,
-		FallbackJudge: JudgeRules,
-		Timeout:       2 * time.Second,
-		Budget: BudgetConfig{
-			MaxCallsPerMinute:    12,
-			MaxInputTokensPerDay: 20_000_000,
-		},
+		Mode:           ModeShadow,
+		Judge:          JudgeONNX,
+		FallbackJudge:  JudgeRules,
+		Timeout:        2 * time.Second,
 		CircuitBreaker: CircuitBreakerConfig{Failures: 3, OpenFor: 30 * time.Second},
-		//nolint:gosec // APIKeyEnv names the environment variable, it holds no secret
-		TypeSafe: TypeSafeConfig{
-			BaseURL:          "https://api.typesafe.ai",
-			APIKeyEnv:        "TYPESAFE_API_KEY",
-			Model:            "jev-1.13.0",
-			SendSampledPaths: true,
-		},
-		OpenAI: OpenAIConfig{
-			BaseURL:                "http://localhost:1234/v1",
-			Format:                 OpenAIFormatJSONSchema,
-			CalibrationTemperature: 1,
-			SendSampledPaths:       true,
-			MaxSuspectsPerCall:     25,
-		},
-		SystemOne: SystemOneConfig{
-			BaseURL:            "http://127.0.0.1:8765",
-			SendSampledPaths:   true,
-			MaxSuspectsPerCall: 1,
-		},
-		Policy:        defaultPolicy(),
-		MinConfidence: 0.6,
+		Model:          ModelConfig{Precision: model.PrecisionDefault, Workers: 1, Threshold: 2},
+		Policy:         defaultPolicy(),
+		MinConfidence:  0.6,
 		Tiers: map[string]policy.TierConfig{
 			"watch":    {Multiplier: 1.0, TTL: 10 * time.Minute},
 			"throttle": {Multiplier: 0.25, TTL: 15 * time.Minute},
@@ -250,6 +215,11 @@ func defaultPolicy() map[string][]PolicyRule {
 
 // setPlaneDefaults registers the signals, detection and judgment defaults.
 func setPlaneDefaults(v *viper.Viper) {
+	inspection := DefaultInspectionConfig()
+	v.SetDefault("inspection.enabled", inspection.Enabled)
+	v.SetDefault("inspection.max_body_bytes", inspection.MaxBodyBytes)
+	v.SetDefault("inspection.exempt_paths", inspection.ExemptPaths)
+
 	signals := DefaultSignalsConfig()
 	v.SetDefault("signals.enabled", signals.Enabled)
 	v.SetDefault("signals.buffer", signals.Buffer)
@@ -265,32 +235,22 @@ func setPlaneDefaults(v *viper.Viper) {
 	v.SetDefault("detection.min_requests", detection.MinRequests)
 	v.SetDefault("detection.hard_evidence.rps_ceiling", detection.HardEvidence.RPSCeiling)
 	v.SetDefault("detection.hard_evidence.auth_fail_ratio", detection.HardEvidence.AuthFailRatio)
+	v.SetDefault("detection.hard_evidence.exploit_requests", detection.HardEvidence.ExploitRequests)
 
 	judgment := DefaultJudgmentConfig()
 	v.SetDefault("judgment.mode", judgment.Mode)
 	v.SetDefault("judgment.judge", judgment.Judge)
 	v.SetDefault("judgment.fallback_judge", judgment.FallbackJudge)
 	v.SetDefault("judgment.timeout", judgment.Timeout.String())
-	v.SetDefault("judgment.budget.max_calls_per_minute", judgment.Budget.MaxCallsPerMinute)
-	v.SetDefault("judgment.budget.max_input_tokens_per_day", judgment.Budget.MaxInputTokensPerDay)
 	v.SetDefault("judgment.circuit_breaker.failures", judgment.CircuitBreaker.Failures)
 	v.SetDefault("judgment.circuit_breaker.open_for", judgment.CircuitBreaker.OpenFor.String())
-	v.SetDefault("judgment.typesafe.base_url", judgment.TypeSafe.BaseURL)
-	v.SetDefault("judgment.typesafe.api_key_env", judgment.TypeSafe.APIKeyEnv)
-	v.SetDefault("judgment.typesafe.model", judgment.TypeSafe.Model)
-	v.SetDefault("judgment.typesafe.send_sampled_paths", judgment.TypeSafe.SendSampledPaths)
-	v.SetDefault("judgment.openai.base_url", judgment.OpenAI.BaseURL)
-	v.SetDefault("judgment.openai.api_key_env", judgment.OpenAI.APIKeyEnv)
-	v.SetDefault("judgment.openai.model", judgment.OpenAI.Model)
-	v.SetDefault("judgment.openai.format", judgment.OpenAI.Format)
-	v.SetDefault("judgment.openai.calibration_temperature", judgment.OpenAI.CalibrationTemperature)
-	v.SetDefault("judgment.openai.send_sampled_paths", judgment.OpenAI.SendSampledPaths)
-	v.SetDefault("judgment.systemone.base_url", judgment.SystemOne.BaseURL)
-	v.SetDefault("judgment.systemone.api_key_env", judgment.SystemOne.APIKeyEnv)
-	v.SetDefault("judgment.systemone.model", judgment.SystemOne.Model)
-	v.SetDefault("judgment.systemone.send_sampled_paths", judgment.SystemOne.SendSampledPaths)
-	v.SetDefault("judgment.systemone.max_suspects_per_call", judgment.SystemOne.MaxSuspectsPerCall)
-	v.SetDefault("judgment.openai.max_suspects_per_call", judgment.OpenAI.MaxSuspectsPerCall)
+	v.SetDefault("judgment.model.dir", judgment.Model.Dir)
+	v.SetDefault("judgment.model.precision", judgment.Model.Precision)
+	v.SetDefault("judgment.model.library", judgment.Model.Library)
+	v.SetDefault("judgment.model.auto_pull", judgment.Model.AutoPull)
+	v.SetDefault("judgment.model.source", judgment.Model.Source)
+	v.SetDefault("judgment.model.workers", judgment.Model.Workers)
+	v.SetDefault("judgment.model.threshold", judgment.Model.Threshold)
 	v.SetDefault("judgment.min_confidence_to_act", judgment.MinConfidence)
 	v.SetDefault("judgment.guardrails.allowlist", judgment.Guardrails.Allowlist)
 	v.SetDefault("judgment.guardrails.block_min_confidence", judgment.Guardrails.BlockMinConfidence)
@@ -328,26 +288,11 @@ func (c *Config) normalizePlanes() {
 	if c.Judgment.Timeout == 0 {
 		c.Judgment.Timeout = def.Timeout
 	}
-	if c.Judgment.Budget.MaxCallsPerMinute == 0 {
-		c.Judgment.Budget = def.Budget
+	if c.Judgment.Model.Precision == "" {
+		c.Judgment.Model.Precision = def.Model.Precision
 	}
 	if c.Judgment.CircuitBreaker.Failures == 0 {
 		c.Judgment.CircuitBreaker = def.CircuitBreaker
-	}
-	if c.Judgment.TypeSafe.BaseURL == "" {
-		c.Judgment.TypeSafe = def.TypeSafe
-	}
-	if c.Judgment.OpenAI.MaxSuspectsPerCall == 0 {
-		c.Judgment.OpenAI.MaxSuspectsPerCall = def.OpenAI.MaxSuspectsPerCall
-	}
-	if c.Judgment.SystemOne.MaxSuspectsPerCall == 0 {
-		c.Judgment.SystemOne.MaxSuspectsPerCall = def.SystemOne.MaxSuspectsPerCall
-	}
-	if c.Judgment.OpenAI.CalibrationTemperature == 0 {
-		c.Judgment.OpenAI.CalibrationTemperature = def.OpenAI.CalibrationTemperature
-	}
-	if c.Judgment.OpenAI.Format == "" {
-		c.Judgment.OpenAI.Format = def.OpenAI.Format
 	}
 }
 
@@ -386,6 +331,12 @@ func (j *JudgmentConfig) PolicyFor(label judge.Label, confidence float64) (polic
 
 // validatePlanes validates the signals, detection and judgment sections.
 func (c *Config) validatePlanes() error {
+	for _, prefix := range c.Inspection.ExemptPaths {
+		if !strings.HasPrefix(prefix, "/") {
+			return fmt.Errorf("inspection exempt_paths: %q must start with /", prefix)
+		}
+	}
+
 	if c.Signals.Buffer < 1 {
 		return fmt.Errorf("signals buffer must be at least 1")
 	}
@@ -417,6 +368,9 @@ func (c *Config) validatePlanes() error {
 	if r := c.Detection.HardEvidence.AuthFailRatio; r <= 0 || r > 1 {
 		return fmt.Errorf("detection hard_evidence.auth_fail_ratio must be in (0, 1]")
 	}
+	if c.Detection.HardEvidence.ExploitRequests < 1 {
+		return fmt.Errorf("detection hard_evidence.exploit_requests must be at least 1")
+	}
 
 	switch c.Judgment.Mode {
 	case ModeOff, ModeShadow, ModeEnforce:
@@ -433,51 +387,24 @@ func (c *Config) validatePlanes() error {
 	if c.Judgment.Timeout <= 0 {
 		return fmt.Errorf("judgment timeout must be positive")
 	}
-	if c.Judgment.Budget.MaxCallsPerMinute < 1 {
-		return fmt.Errorf("judgment budget.max_calls_per_minute must be at least 1")
-	}
-	if c.Judgment.Budget.MaxInputTokensPerDay < 0 {
-		return fmt.Errorf("judgment budget.max_input_tokens_per_day must not be negative")
-	}
 	if c.Judgment.CircuitBreaker.Failures < 1 {
 		return fmt.Errorf("judgment circuit_breaker.failures must be at least 1")
 	}
 	if c.Judgment.CircuitBreaker.OpenFor <= 0 {
 		return fmt.Errorf("judgment circuit_breaker.open_for must be positive")
 	}
-	if c.Judgment.TypeSafe.BaseURL == "" {
-		return fmt.Errorf("judgment typesafe.base_url is required")
+	if c.Judgment.FallbackJudge == JudgeONNX {
+		return fmt.Errorf("judgment.fallback_judge cannot be %q: a fallback stands in for it, use %q", JudgeONNX, JudgeRules)
 	}
-	if c.Judgment.TypeSafe.Model == "" {
-		return fmt.Errorf("judgment typesafe.model is required")
+	if c.Judgment.Judge == JudgeONNX && !c.Inspection.Enabled {
+		return fmt.Errorf("judgment.judge %q needs inspection.enabled: it scores the requests that inspection reads", JudgeONNX)
 	}
-	if c.Judgment.Judge == JudgeOpenAI || c.Judgment.FallbackJudge == JudgeOpenAI {
-		if c.Judgment.OpenAI.BaseURL == "" {
-			return fmt.Errorf("judgment openai.base_url is required when the openai judge is used")
-		}
-		if c.Judgment.OpenAI.Model == "" {
-			return fmt.Errorf("judgment openai.model is required when the openai judge is used")
-		}
-		if c.Judgment.OpenAI.MaxSuspectsPerCall < 1 {
-			return fmt.Errorf("judgment openai.max_suspects_per_call must be at least 1")
-		}
-		if c.Judgment.OpenAI.CalibrationTemperature <= 0 {
-			return fmt.Errorf("judgment openai.calibration_temperature must be positive")
-		}
-		switch c.Judgment.OpenAI.Format {
-		case OpenAIFormatJSONSchema, OpenAIFormatJevStyle:
-		default:
-			return fmt.Errorf("invalid judgment openai.format %q (want %q or %q)",
-				c.Judgment.OpenAI.Format, OpenAIFormatJSONSchema, OpenAIFormatJevStyle)
-		}
+	if !model.ValidPrecision(c.Judgment.Model.Precision) {
+		return fmt.Errorf("judgment model.precision %q must be %q or %q",
+			c.Judgment.Model.Precision, model.PrecisionDefault, model.PrecisionInt8)
 	}
-	if c.Judgment.Judge == JudgeSystemOne || c.Judgment.FallbackJudge == JudgeSystemOne {
-		if c.Judgment.SystemOne.BaseURL == "" {
-			return fmt.Errorf("judgment systemone.base_url is required when the systemone judge is used")
-		}
-		if n := c.Judgment.SystemOne.MaxSuspectsPerCall; n < 1 || n > 25 {
-			return fmt.Errorf("judgment systemone.max_suspects_per_call must be in [1, 25]")
-		}
+	if c.Judgment.Model.Workers < 1 {
+		return fmt.Errorf("judgment model.workers must be at least 1")
 	}
 	if r := c.Judgment.MinConfidence; r < 0 || r > 1 {
 		return fmt.Errorf("judgment min_confidence_to_act must be in [0, 1]")
@@ -557,10 +484,12 @@ func validateJudgeName(field, name string, allowEmpty bool) error {
 		return fmt.Errorf("%s is required", field)
 	}
 	switch name {
-	case JudgeRules, JudgeTypeSafe, JudgeSystemOne, JudgeOpenAI, JudgeMock:
+	case JudgeONNX, JudgeRules, JudgeMock:
 		return nil
-	default:
-		return fmt.Errorf("invalid %s %q (want %q, %q, %q, %q or %q)",
-			field, name, JudgeRules, JudgeTypeSafe, JudgeSystemOne, JudgeOpenAI, JudgeMock)
 	}
+	if removedJudges[name] {
+		return fmt.Errorf("%s %q was removed in 2.0.0: remote judges are gone, use %q (the local model) or %q",
+			field, name, JudgeONNX, JudgeRules)
+	}
+	return fmt.Errorf("invalid %s %q (want %q, %q or %q)", field, name, JudgeONNX, JudgeRules, JudgeMock)
 }

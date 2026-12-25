@@ -14,6 +14,7 @@ services:
       - PORTCULLIS_ADMIN_TOKENS=local-admin-token
     volumes:
       - ./config.yaml.example:/config/config.yaml:ro
+      - model:/var/lib/portcullis/model   # keeps the downloaded classifier
     depends_on:
       redis:
         condition: service_healthy
@@ -22,7 +23,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 3
-      start_period: 5s
+      start_period: 120s                  # the first start downloads the classifier
     restart: unless-stopped
 
   redis:
@@ -39,4 +40,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  model:
   redis-data:

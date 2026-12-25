@@ -19,6 +19,38 @@ spec:
         prometheus.io/path: "/metrics"
     spec:
       serviceAccountName: portcullis
+      # Downloads the request classifier (about 90 MB) into the pod. Point
+      # -source at a mirror when the cluster has no internet access, or set
+      # judgment.judge to "rules" and drop this container and the volume.
+      initContainers:
+        - name: model
+          image: portcullis:0.1.0
+          imagePullPolicy: IfNotPresent
+          args: ["model", "pull"]
+          env:
+            - name: CONFIG_PATH
+              value: "/config/config.yaml"
+          volumeMounts:
+            - name: config
+              mountPath: /config
+              readOnly: true
+            - name: model
+              mountPath: /var/lib/portcullis/model
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65534
+            capabilities:
+              drop:
+                - ALL
       containers:
         - name: portcullis
           image: portcullis:0.1.0
@@ -33,6 +65,8 @@ spec:
           env:
             - name: CONFIG_PATH
               value: "/config/config.yaml"
+            - name: PORTCULLIS_JUDGMENT_MODEL_AUTO_PULL
+              value: "false"
             - name: PORTCULLIS_ADMIN_TOKENS
               valueFrom:
                 secretKeyRef:
@@ -48,13 +82,18 @@ spec:
             - name: config
               mountPath: /config
               readOnly: true
+            - name: model
+              mountPath: /var/lib/portcullis/model
+              readOnly: true
+          # The classifier takes about 250 MB, and up to one core while it is
+          # scoring (judgment.model.workers).
           resources:
             requests:
-              cpu: 100m
-              memory: 64Mi
+              cpu: 250m
+              memory: 384Mi
             limits:
-              cpu: 500m
-              memory: 128Mi
+              cpu: 1500m
+              memory: 768Mi
           livenessProbe:
             httpGet:
               path: /health
@@ -83,6 +122,9 @@ spec:
         - name: config
           configMap:
             name: portcullis-config
+        - name: model
+          emptyDir:
+            sizeLimit: 256Mi
       affinity:
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:

@@ -242,65 +242,34 @@ func TestConfig_Validate(t *testing.T) {
 			},
 		},
 		{
-			name: "openai invalid format",
-			modifier: func(c *Config) {
-				c.Judgment.Judge = JudgeOpenAI
-				c.Judgment.OpenAI.Model = "m"
-				c.Judgment.OpenAI.Format = "xml"
-			},
+			name:        "removed remote judge",
+			modifier:    func(c *Config) { c.Judgment.Judge = "typesafe" },
 			expectError: true,
-			errorMsg:    "invalid judgment openai.format",
+			errorMsg:    "was removed in 2.0.0",
 		},
 		{
-			name:     "systemone judge with defaults",
-			modifier: func(c *Config) { c.Judgment.Judge = JudgeSystemOne },
-		},
-		{
-			name: "systemone judge without base_url",
-			modifier: func(c *Config) {
-				c.Judgment.FallbackJudge = JudgeSystemOne
-				c.Judgment.SystemOne.BaseURL = ""
-			},
+			name:        "removed remote fallback judge",
+			modifier:    func(c *Config) { c.Judgment.FallbackJudge = "openai" },
 			expectError: true,
-			errorMsg:    "systemone.base_url is required",
+			errorMsg:    "judgment.fallback_judge",
 		},
 		{
-			name: "systemone batch above 25",
-			modifier: func(c *Config) {
-				c.Judgment.Judge = JudgeSystemOne
-				c.Judgment.SystemOne.MaxSuspectsPerCall = 26
-			},
+			name:        "inspection exempt path without a slash",
+			modifier:    func(c *Config) { c.Inspection.ExemptPaths = []string{"api/snippets"} },
 			expectError: true,
-			errorMsg:    "systemone.max_suspects_per_call",
+			errorMsg:    "must start with /",
 		},
 		{
-			name:        "openai judge without model",
-			modifier:    func(c *Config) { c.Judgment.Judge = JudgeOpenAI },
+			name:        "no exploit requests",
+			modifier:    func(c *Config) { c.Detection.HardEvidence.ExploitRequests = 0 },
 			expectError: true,
-			errorMsg:    "openai.model is required",
+			errorMsg:    "exploit_requests",
 		},
 		{
-			name: "openai fallback without base_url",
-			modifier: func(c *Config) {
-				c.Judgment.FallbackJudge = JudgeOpenAI
-				c.Judgment.OpenAI.Model = "m"
-				c.Judgment.OpenAI.BaseURL = ""
-			},
+			name:        "unknown judge",
+			modifier:    func(c *Config) { c.Judgment.Judge = "oracle" },
 			expectError: true,
-			errorMsg:    "openai.base_url is required",
-		},
-		{
-			name: "openai judge with model",
-			modifier: func(c *Config) {
-				c.Judgment.Judge = JudgeOpenAI
-				c.Judgment.OpenAI.Model = "m"
-			},
-		},
-		{
-			name: "openai section ignored when unused",
-			modifier: func(c *Config) {
-				c.Judgment.OpenAI = OpenAIConfig{}
-			},
+			errorMsg:    "invalid judgment.judge",
 		},
 		{
 			name: "invalid log format",
@@ -431,44 +400,23 @@ logging:
 	assert.Equal(t, "console", cfg.Logging.Format)
 }
 
-func TestLoad_OpenAIJudge(t *testing.T) {
+// TestLoad_RemovedJudgmentKeysAreReported checks the upgrade path: settings of
+// the removed remote judges no longer do anything, and the operator is told.
+func TestLoad_RemovedJudgmentKeysAreReported(t *testing.T) {
 	configPath := writeConfig(t, `
 judgment:
-  judge: openai
-  openai:
-    base_url: http://192.168.1.20:11434/v1
-    model: qwen3:4b
-    max_suspects_per_call: 5
+  judge: rules
+  typesafe:
+    base_url: https://judge.example
+  budget:
+    max_calls_per_minute: 12
 `)
 	cfg, err := Load(configPath)
 	require.NoError(t, err)
-	assert.Equal(t, JudgeOpenAI, cfg.Judgment.Judge)
-	assert.Equal(t, "http://192.168.1.20:11434/v1", cfg.Judgment.OpenAI.BaseURL)
-	assert.Equal(t, "qwen3:4b", cfg.Judgment.OpenAI.Model)
-	assert.Empty(t, cfg.Judgment.OpenAI.APIKeyEnv)
-	assert.Equal(t, 5, cfg.Judgment.OpenAI.MaxSuspectsPerCall)
-	assert.True(t, cfg.Judgment.OpenAI.SendSampledPaths)
-	assert.Equal(t, OpenAIFormatJSONSchema, cfg.Judgment.OpenAI.Format)
-}
-
-func TestLoad_SystemOneJudge(t *testing.T) {
-	configPath := writeConfig(t, `
-judgment:
-  judge: systemone
-  systemone:
-    base_url: http://10.0.0.5:8765
-    api_key_env: JEV_KEY
-  openai:
-    format: jevstyle
-`)
-	cfg, err := Load(configPath)
-	require.NoError(t, err)
-	assert.Equal(t, JudgeSystemOne, cfg.Judgment.Judge)
-	assert.Equal(t, "http://10.0.0.5:8765", cfg.Judgment.SystemOne.BaseURL)
-	assert.Equal(t, "JEV_KEY", cfg.Judgment.SystemOne.APIKeyEnv)
-	assert.Empty(t, cfg.Judgment.SystemOne.Model)
-	assert.Equal(t, 1, cfg.Judgment.SystemOne.MaxSuspectsPerCall)
-	assert.Equal(t, OpenAIFormatJevStyle, cfg.Judgment.OpenAI.Format)
+	assert.Equal(t, []string{
+		"judgment.typesafe (removed in 2.0.0, ignored)",
+		"judgment.budget (removed in 2.0.0, ignored)",
+	}, cfg.Deprecations)
 }
 
 func TestLoad_FromEnv(t *testing.T) {
@@ -736,4 +684,33 @@ func writeConfig(t *testing.T, content string) string {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
 	return path
+}
+
+func TestModelConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte("judgment:\n  judge: rules\n  model: { precision: int8 }\n"), 0o600))
+	t.Setenv("PORTCULLIS_JUDGMENT_MODEL_DIR", "/var/lib/model")
+	t.Setenv("PORTCULLIS_JUDGMENT_MODEL_AUTO_PULL", "true")
+
+	cfg, err := Load(path)
+	require.NoError(t, err)
+	assert.Equal(t, ModelConfig{
+		Dir: "/var/lib/model", Precision: "int8", AutoPull: true, Workers: 1, Threshold: 2,
+	}, cfg.Judgment.Model)
+
+	for want, change := range map[string]func(*Config){
+		"model.precision":    func(c *Config) { c.Judgment.Model.Precision = "fp64" },
+		"model.workers":      func(c *Config) { c.Judgment.Model.Workers = 0 },
+		"inspection.enabled": func(c *Config) { c.Inspection.Enabled = false },
+		"fallback_judge":     func(c *Config) { c.Judgment.FallbackJudge = JudgeONNX },
+	} {
+		broken := DefaultConfig()
+		change(broken)
+		assert.ErrorContains(t, broken.Validate(), want)
+	}
+	cfg = DefaultConfig()
+	assert.Equal(t, JudgeONNX, cfg.Judgment.Judge)
+	cfg.Judgment.Judge, cfg.Inspection.Enabled = JudgeRules, false
+	assert.NoError(t, cfg.Validate(), "the rules judge does without inspection")
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nshekhawat/portcullis/internal/controller"
+	"github.com/nshekhawat/portcullis/internal/guard"
 	"github.com/nshekhawat/portcullis/internal/policy"
 	"github.com/nshekhawat/portcullis/internal/signals"
 )
@@ -122,8 +123,14 @@ func sortedTierViews(entries map[string]policy.TierEntry) []tierView {
 	return out
 }
 
-// observation builds a signals observation from request attributes.
-func observation(identity, resource, path, method, userAgent string, status int, allowed bool) *signals.Observation {
+// observation builds a signals observation from request attributes. The guard
+// only sees requests that were let through, as in gateway mode.
+func observation(g *guard.Guard, identity, resource, path, method, userAgent string, status int, allowed bool) *signals.Observation {
+	threat := signals.ThreatNone
+	if allowed {
+		check := g.Describe(identity, method, path, userAgent)
+		threat = check.Finish(status)
+	}
 	return &signals.Observation{
 		Identity: identity,
 		Route:    resource,
@@ -132,6 +139,7 @@ func observation(identity, resource, path, method, userAgent string, status int,
 		Status:   status,
 		UAFamily: signals.ClassifyUA(userAgent),
 		Allowed:  allowed,
+		Threat:   threat,
 		At:       time.Now(),
 	}
 }

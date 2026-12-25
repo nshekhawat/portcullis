@@ -7,6 +7,10 @@ ordered by what would hurt first in a real deployment.
 **Baseline verified in this environment:** `go build ./...`, `go vet ./...` clean;
 `go test -race -short ./...` exits 0.
 
+> **History.** This review describes version 0.1. Version 2.0 removed the remote
+> judges, their token budget and `mockjev`, so findings about them (such as H1
+> and M6) no longer apply to any code.
+
 ## Resolution status (2026-09-21)
 
 Every finding below (H1–H3, M1–M7, L1–L9) has been fixed, test-first: a

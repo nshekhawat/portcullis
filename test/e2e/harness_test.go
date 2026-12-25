@@ -1,11 +1,11 @@
 //go:build e2e
 
-// Package e2e runs the whole judgment loop in-process: a demo upstream, a fake
-// TypeSafe judge, the gateway with memory storage, the real detector, controller
-// and guardrails, and trafficgen as a library.
+// Package e2e runs the whole judgment loop in-process: a demo upstream, the
+// gateway with memory storage, the real detector, judge, controller and
+// guardrails, and trafficgen as a library.
 //
 // Nothing here calls out to a network service, so the suite runs on a laptop and
-// in CI without an API key.
+// in CI without credentials.
 package e2e
 
 import (
@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"sort"
 	"sync"
 	"testing"
@@ -26,12 +27,15 @@ import (
 	"github.com/nshekhawat/portcullis/internal/demoupstream"
 	"github.com/nshekhawat/portcullis/internal/detect"
 	"github.com/nshekhawat/portcullis/internal/gateway"
+	"github.com/nshekhawat/portcullis/internal/guard"
+	"github.com/nshekhawat/portcullis/internal/inspect"
 	"github.com/nshekhawat/portcullis/internal/judge"
+	"github.com/nshekhawat/portcullis/internal/judge/onnx"
 	"github.com/nshekhawat/portcullis/internal/judge/rules"
-	"github.com/nshekhawat/portcullis/internal/judge/typesafe"
-	"github.com/nshekhawat/portcullis/internal/mockjev"
+	"github.com/nshekhawat/portcullis/internal/model"
 	"github.com/nshekhawat/portcullis/internal/policy"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
+	"github.com/nshekhawat/portcullis/internal/scoring"
 	"github.com/nshekhawat/portcullis/internal/signals"
 	"github.com/nshekhawat/portcullis/internal/storage"
 )
@@ -152,7 +156,6 @@ func (u *upstreamRecorder) total() int64 {
 type stack struct {
 	t          *testing.T
 	upstream   *httptest.Server
-	jev        *httptest.Server
 	gateway    *httptest.Server
 	tiers      *policy.MemoryStore
 	aggregator *signals.ShardedAggregator
@@ -165,6 +168,16 @@ type stack struct {
 	cancel     context.CancelFunc
 	done       chan struct{}
 }
+
+// installedModel loads the request classifier once for the whole run. It is a
+// download, so without one the suite runs on the rules judge alone.
+var installedModel = sync.OnceValues(func() (*model.Classifier, error) {
+	dir := os.Getenv("PORTCULLIS_JUDGMENT_MODEL_DIR")
+	if dir == "" {
+		return nil, nil
+	}
+	return model.Load(model.Options{Dir: dir, Precision: model.PrecisionDefault})
+})
 
 // stackOptions tweaks a stack for a test.
 type stackOptions struct {
@@ -197,15 +210,7 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	}))
 	t.Cleanup(upstream.Close)
 
-	// 2. The fake TypeSafe judge, in process.
-	jevServer, err := mockjev.New(mockjev.DefaultConfig())
-	if err != nil {
-		t.Fatalf("mockjev: %v", err)
-	}
-	jev := httptest.NewServer(jevServer.Handler())
-	t.Cleanup(jev.Close)
-
-	// 3. Storage, tiers and the aggregator.
+	// 2. Storage, tiers and the aggregator.
 	store := storage.NewMemoryStorageWithOptions(storage.MemoryOptions{CleanupInterval: time.Minute})
 	t.Cleanup(func() { _ = store.Close() })
 
@@ -234,6 +239,34 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	}
 	limiter := ratelimiter.NewRateLimiter(store, limiterConfig, nil)
 
+	// 3. Inspection and, when the model is installed, the request classifier.
+	classifier, err := installedModel()
+	if err != nil {
+		t.Fatalf("load the model: %v", err)
+	}
+	var (
+		ctrl    *controller.Controller // assigned below, before any traffic
+		scorer  *scoring.Scorer
+		primary judge.Judge = rules.New()
+	)
+	guardOptions := guard.Options{
+		Inspector: inspect.New(inspect.Options{}),
+		Refuse:    func(string) bool { return ctrl.Mode() == controller.ModeEnforce },
+		OnFinding: func(_ string, _ inspect.Finding, refused bool) {
+			if refused {
+				ctrl.Trigger()
+			}
+		},
+	}
+	if classifier != nil {
+		scorer = scoring.New(scoring.Options{
+			Model: classifier, Threshold: 2, Workers: 1, OnSuspect: func() { ctrl.Trigger() },
+		})
+		t.Cleanup(scorer.Close)
+		guardOptions.Score = scorer.Submit
+		primary = onnx.New(classifier.Version(), scorer.Err)
+	}
+
 	// 4. The gateway, listening for real so trafficgen can drive it.
 	trusted, err := netip.ParsePrefix("127.0.0.1/32")
 	if err != nil {
@@ -247,6 +280,7 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 		Upstream:          upstream.URL,
 		TrustedProxies:    []netip.Prefix{trusted},
 		Signals:           aggregator,
+		Guard:             guard.New(guardOptions),
 		MaxBodyBytes:      1 << 20,
 		IdentifierHeader:  "X-Forwarded-For",
 		APIKeyHeader:      "X-Portcullis-Key",
@@ -267,14 +301,7 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	t.Cleanup(gatewayServer.Close)
 
 	// 5. The judgment plane.
-	tsClient := typesafe.New(typesafe.Options{
-		BaseURL:          jev.URL,
-		APIKey:           "e2e-key",
-		Model:            "jev-1.13.0",
-		Timeout:          2 * time.Second,
-		SendSampledPaths: true,
-	})
-	switchable := &switchableJudge{active: tsClient, err: errors.New("judge outage")}
+	switchable := &switchableJudge{active: primary, err: errors.New("judge outage")}
 
 	audit := controller.NewAuditRing(2000)
 	openFor := opts.breakerOpenFor
@@ -311,19 +338,23 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 		fallback = nil
 	}
 
-	ctrl := controller.New(controller.Options{
+	var risks func() map[string]float64
+	if scorer != nil {
+		risks = scorer.Risks
+	}
+	ctrl = controller.New(controller.Options{
 		Mode:        opts.mode,
 		Interval:    testCycle,
 		Judge:       switchable,
 		Fallback:    fallback,
 		Timeout:     2 * time.Second,
+		Risks:       risks,
 		Detector:    detector,
 		Aggregator:  aggregator,
 		Tiers:       tiers,
 		Policy:      shippedPolicy{},
 		TierConfigs: shippedTierConfigs(),
 		Guardrails:  guardrails,
-		Budget:      controller.NewBudget(600, 0, nil),
 		Breaker:     breaker,
 		Audit:       audit,
 		Logger:      zap.NewNop(),
@@ -339,7 +370,6 @@ func newStack(t *testing.T, opts stackOptions) *stack {
 	s := &stack{
 		t:          t,
 		upstream:   upstream,
-		jev:        jev,
 		gateway:    gatewayServer,
 		tiers:      tiers,
 		aggregator: aggregator,

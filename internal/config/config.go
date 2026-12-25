@@ -47,10 +47,11 @@ type Config struct {
 	Metrics   MetricsConfig   `mapstructure:"metrics"`
 	Logging   LoggingConfig   `mapstructure:"logging"`
 
-	Gateway   GatewayConfig   `mapstructure:"gateway"`
-	Signals   SignalsConfig   `mapstructure:"signals"`
-	Detection DetectionConfig `mapstructure:"detection"`
-	Judgment  JudgmentConfig  `mapstructure:"judgment"`
+	Gateway    GatewayConfig    `mapstructure:"gateway"`
+	Inspection InspectionConfig `mapstructure:"inspection"`
+	Signals    SignalsConfig    `mapstructure:"signals"`
+	Detection  DetectionConfig  `mapstructure:"detection"`
+	Judgment   JudgmentConfig   `mapstructure:"judgment"`
 
 	// Deprecations names legacy environment variables and retired settings that
 	// were honored while loading. Callers should surface these as warnings.
@@ -240,10 +241,11 @@ func DefaultConfig() *Config {
 			Format: "json",
 			Output: "stdout",
 		},
-		Gateway:   DefaultGatewayConfig(),
-		Signals:   DefaultSignalsConfig(),
-		Detection: DefaultDetectionConfig(),
-		Judgment:  DefaultJudgmentConfig(),
+		Gateway:    DefaultGatewayConfig(),
+		Inspection: DefaultInspectionConfig(),
+		Signals:    DefaultSignalsConfig(),
+		Detection:  DefaultDetectionConfig(),
+		Judgment:   DefaultJudgmentConfig(),
 	}
 }
 
@@ -281,6 +283,11 @@ func Load(configPath string) (*Config, error) {
 	// prefix and falling back to the legacy one.
 	deprecations := bindEnv(v)
 	deprecations = append(deprecations, retireLegacyRules(v)...)
+	for _, key := range removedJudgmentKeys {
+		if v.InConfig(key) {
+			deprecations = append(deprecations, key+" (removed in 2.0.0, ignored)")
+		}
+	}
 
 	// Parse configuration
 	var config Config

@@ -20,7 +20,7 @@ Usage:
   trafficgen [flags]
 
 Flags:
-  -scenario <name>   users|burst|scraper|stuffing|scanner|flood|retrystorm|outage|mixed (default mixed)
+  -scenario <name>   users|burst|scraper|stuffing|scanner|flood|retrystorm|artex|outage|mixed (default mixed)
   -target <url>      base URL to send requests to (required)
   -duration <dur>    how long to run, e.g. 120s (default 30s)
   -seed <n>          seed for the reproducible shape (default 1)

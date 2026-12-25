@@ -13,7 +13,7 @@ var (
 	commit  = "none"
 )
 
-const usageText = `portcullis - deterministic rate limiting with a calibrated judgment plane
+const usageText = `portcullis - rate limiting and exploit blocking, with a local model that recognizes attackers
 
 Usage:
   portcullis <command> [flags]
@@ -22,6 +22,7 @@ Commands:
   serve        Run the check API (HTTP + gRPC) service
   gateway      Run the reverse-proxy gateway
   admin        Query and change runtime state through the admin API
+  model        Download or check the local request classifier
   healthcheck  Probe the local /health endpoint (exit 0 on healthy)
   version      Print version information
   help         Print this message
@@ -43,6 +44,8 @@ func main() {
 		err = runGateway(os.Args[2:])
 	case "admin":
 		err = runAdmin(os.Args[2:])
+	case "model":
+		err = runModel(os.Args[2:])
 	case "healthcheck":
 		err = runHealthcheck(os.Args[2:])
 	case "version":

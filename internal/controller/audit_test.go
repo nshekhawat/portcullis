@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -85,6 +86,38 @@ func TestAuditRing_Filters(t *testing.T) {
 	t.Run("no matches", func(t *testing.T) {
 		assert.Empty(t, ring.List(Filter{Identity: "nobody"}))
 	})
+}
+
+// List used to take the read lock a second time through Len. With a writer
+// queued between the two, the reader, the writer and every later caller waited
+// for each other for good, which froze the controller behind a slow dashboard.
+func TestAuditRing_ListDoesNotDeadlockWithAWriter(t *testing.T) {
+	ring := NewAuditRing(64)
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() {
+				for range 5000 {
+					ring.Add(DecisionRecord{Identity: "a"})
+				}
+			})
+			wg.Go(func() {
+				for range 5000 {
+					ring.List(Filter{Limit: 12})
+				}
+			})
+		}
+		wg.Wait()
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("List and Add deadlocked")
+	}
 }
 
 func TestAuditRing_SizeFloor(t *testing.T) {

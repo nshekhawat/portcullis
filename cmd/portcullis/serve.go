@@ -96,6 +96,7 @@ func runServe(args []string) error {
 		Audit:             judgment.audit,
 		Mode:              judgment.controller,
 		Signals:           judgment.recorder,
+		Guard:             judgment.guard,
 		TierConfigs:       judgment.tierConfigs,
 		MaxTTL:            cfg.Judgment.Guardrails.MaxTTL,
 	}, logger)
@@ -118,6 +119,7 @@ func runServe(args []string) error {
 		Audit:             judgment.audit,
 		Mode:              judgment.controller,
 		Signals:           judgment.recorder,
+		Guard:             judgment.guard,
 		TierConfigs:       judgment.tierConfigs,
 		MaxTTL:            cfg.Judgment.Guardrails.MaxTTL,
 	}, logger)

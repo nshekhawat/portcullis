@@ -138,8 +138,7 @@ func newTestMetrics() *Metrics {
 			prometheus.HistogramOpts{Namespace: "test", Name: "judge_latency_seconds"},
 			[]string{"judge"},
 		),
-		JudgeSuspects:    prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "test", Name: "judge_suspects_per_call"}),
-		JudgeInputTokens: prometheus.NewCounter(prometheus.CounterOpts{Namespace: "test", Name: "judge_input_tokens_total"}),
+		JudgeSuspects: prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "test", Name: "judge_suspects_per_call"}),
 		Verdicts: prometheus.NewCounterVec(
 			prometheus.CounterOpts{Namespace: "test", Name: "verdicts_total"},
 			[]string{"label", "confidence_band"},
@@ -168,6 +167,15 @@ func newTestMetrics() *Metrics {
 		TrackedIdentities: prometheus.NewGauge(prometheus.GaugeOpts{Namespace: "test", Name: "tracked_identities"}),
 		DetectionCycle:    prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "test", Name: "detection_cycle_seconds"}),
 		SuspectsSelected:  prometheus.NewCounter(prometheus.CounterOpts{Namespace: "test", Name: "suspects_selected_total"}),
+		InspectionFindings: prometheus.NewCounterVec(
+			prometheus.CounterOpts{Namespace: "test", Name: "inspection_findings_total"},
+			[]string{"rule", "action"},
+		),
+		ModelRequests: prometheus.NewCounterVec(
+			prometheus.CounterOpts{Namespace: "test", Name: "model_requests_total"},
+			[]string{"result"},
+		),
+		ModelInference: prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "test", Name: "model_inference_seconds"}),
 	}
 }
 

@@ -495,3 +495,21 @@ func alternatingGaps(n int, a, b time.Duration) []time.Duration {
 	}
 	return gaps
 }
+
+// TestWindow_CountsThreats checks that inspection results reach the window by
+// level, across sub-buckets.
+func TestWindow_CountsThreats(t *testing.T) {
+	agg := newTestAggregator(t, Options{Window: time.Minute, SubBuckets: 10})
+	base := testBase()
+	levels := []Threat{ThreatNone, ThreatProbe, ThreatProbe, ThreatSuspicious, ThreatExploit, ThreatExploit, ThreatExploit, ThreatTool}
+	for i, level := range levels {
+		o := request("10.0.0.1", base.Add(time.Duration(i)*5*time.Second))
+		o.Threat = level
+		agg.Record(o)
+	}
+
+	now := base.Add(40 * time.Second)
+	waitForWindow(t, func() bool { return totalFor(agg, "10.0.0.1", now) == int64(len(levels)) })
+	w := onlyWindow(t, agg, "10.0.0.1", now)
+	assert.Equal(t, [4]int64{2, 1, 3, 1}, [4]int64{w.Probes, w.Suspicious, w.Exploits, w.Tools})
+}

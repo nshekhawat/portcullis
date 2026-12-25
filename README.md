@@ -1,20 +1,32 @@
 # Portcullis
 
-Deterministic rate limiting with a calibrated judgment plane.
+Rate limiting, exploit blocking and a local model that recognizes attackers.
 
 A portcullis is a castle gate that drops instantly. A gatekeeper decides how far
-to lower it. Portcullis splits those jobs the same way: a token bucket enforces
-in microseconds, and an asynchronous, bounded, fail-static judgment plane assigns
-the policy tiers.
+to lower it. Portcullis splits those jobs the same way: deterministic code
+refuses exploit payloads and enforces limits on every request, and an
+asynchronous, bounded, fail-static judgment plane decides which clients get less.
 
-**Calibrated semantic triage for L7 abuse — deterministic enforcement,
-AI-assigned policy tiers.** Portcullis does not stop volumetric L3/L4 DDoS; that
-belongs at upstream scrubbing.
+It is meant for the attackers that a plain rate limit misses, including AI
+agents (such as the ARTEX framework) that try one careful request after another
+at a human pace.
+
+- **Exploit payloads are refused inline.** SQL injection, command injection, path
+  traversal, SSRF and similar payloads get a `403` in microseconds.
+- **A local model scores the rest in the background.** A small ONNX request
+  classifier runs inside the process. There is no API key, no per-call cost, and
+  no request data is sent to anyone.
+- **Repeat offenders are slowed down, then blocked.** An address that sends a few
+  payloads is blocked within seconds. One that only looks suspicious is held to a
+  twentieth of its limit.
+
+Portcullis does not stop volumetric L3/L4 DDoS; that belongs at upstream
+scrubbing. It does not replace fixing the application either: see
+[what it misses](docs/BENCHMARKS.md#how-good-is-the-classifier).
 
 ## Quickstart
 
-Requires Go 1.27 (the module declares `go 1.26.0` with `toolchain go1.27.1`, and
-Go will fetch the toolchain if needed).
+Requires Go 1.27. Go fetches the right toolchain if yours is older.
 
 ```bash
 git clone https://github.com/nshekhawat/portcullis.git
@@ -22,6 +34,7 @@ cd portcullis
 
 # Build and run the check API on :8080 (HTTP) and :9090 (gRPC).
 make build
+./bin/portcullis model pull     # once: about 90 MB, verified against built-in digests
 ./bin/portcullis serve
 
 # In another shell: ask if a request is allowed.
@@ -37,23 +50,40 @@ Run it in front of an application instead:
 ./bin/portcullis gateway --upstream http://127.0.0.1:3000 --listen :8000 --admin-listen :8081
 ```
 
-Or with containers:
+Or with containers. The image downloads the model on first start, so give it a
+volume to keep it in:
 
 ```bash
 make docker
-docker run -p 8080:8080 -p 9090:9090 ghcr.io/nshekhawat/portcullis:latest
+docker run -p 8080:8080 -p 9090:9090 \
+  -v portcullis-model:/var/lib/portcullis/model \
+  ghcr.io/nshekhawat/portcullis:latest
 ```
+
+Nothing is refused by the judgment plane until you turn enforcement on; see
+[Operations](#operations).
+
+To run without the model, set `judgment.judge: rules`
+(`PORTCULLIS_JUDGMENT_JUDGE=rules`). Inspection, rate limits and the
+deterministic detection rules all keep working.
+
+### Where the model runs
+
+| Platform | Model |
+|---|---|
+| Linux amd64 and arm64 (glibc), macOS on Apple silicon | `model pull` fetches everything |
+| macOS on Intel | supply an ONNX Runtime 1.23 or later with `judgment.model.library` |
+| Linux with musl (Alpine), other platforms, `-static` release builds | not available; use `judge: rules` |
 
 ## The demo
 
-The demo stack runs everything, with no API key: two gateway replicas behind
-nginx, a demo application, a fake TypeSafe judge, Redis for shared state, and a
-traffic generator that plays out real abuse shapes.
+The demo stack runs everything: two gateway replicas behind nginx, a demo
+application, Redis for shared state, and a traffic generator that plays out real
+abuse shapes, among them an attack agent.
 
 ```bash
 make demo                 # ~2 minutes; starts in shadow, prints the live tier table
-make demo JUDGE=typesafe  # the real model; needs TYPESAFE_API_KEY
-make demo-outage          # fails the judge for 30s and shows fail-static behavior
+make demo-observability   # adds Prometheus and Grafana
 make demo-down
 ```
 
@@ -62,7 +92,7 @@ While it runs:
 ```bash
 ./bin/portcullis admin tiers --watch
 ./bin/portcullis admin decisions --limit 25
-./bin/portcullis admin mode enforce      # start enforcing what shadow was deciding
+./bin/portcullis admin mode enforce      # start enforcing, on the gateway that answers
 ./bin/portcullis admin set-tier --ttl 15m 203.0.113.7 throttle
 ```
 
@@ -71,22 +101,21 @@ narrated tour.
 
 ## How it works
 
-Three planes, so model cost scales with the number of *suspects* rather than the
-number of *requests*:
-
 ```
-request ──► client IP ──► tier lookup (in-memory) ──► token bucket ──► allow/deny
-                │                                         └──► observation [non-blocking]
-                │
-   every 10s ───┴──► aggregate ──► baseline ──► score ──► hard evidence ──► top-N suspects
-                                                                             │
-   async, bounded ─────────────────────────────────────────────────────────► judge
-                                                                             │
-                                              policy matrix ──► GUARDRAILS ──► tier store
+request ─► client IP ─► tier lookup ─► token bucket ─► inspection ─► application
+                             ▲              │ 429          │ 403          │
+                             │              └──────┬───────┴──────────────┘
+                             │                     ▼ non-blocking
+                             │        ┌─ traffic windows per client ─► evidence, score
+                             │        └─ request classifier ─────────► risk
+                             │                     │
+                             │                     ▼ every 10 s, or at once after an attack
+                         tier store ◄─ GUARDRAILS ◄─ policy matrix ◄─ judge
 ```
 
-- **The model is never in the request path.** Published latency (70–500 ms) and
-  rate limits (1,200 rpm) rule it out.
+- **The model is never in the request path.** It needs about 6 ms per request on
+  one core, so requests are scored after they have been answered, from a bounded
+  queue. Repeated request shapes are scored once.
 - **The model never gets the final say.** Ten code-level guardrails decide what a
   verdict may do; `block` needs enforce mode *and* deterministic hard evidence
   *and* confidence above a floor.
@@ -94,6 +123,9 @@ request ──► client IP ──► tier lookup (in-memory) ──► token bu
   one confident-but-wrong verdict cannot slam the gate shut.
 - **The data plane keeps working when the judge does not.** Circuit breaker,
   fallback judge, and no tier changes on a failing cycle.
+- **One suspicious request means little.** The classifier is often wrong about a
+  single request, so it takes three different suspicious ones, at least two of
+  which also failed or tripped a rule, before a client is judged at all.
 
 Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -128,9 +160,17 @@ ratelimit:
   default_rule: { name: default, capacity: 100, refill_rate: 100, period: 1m }
   rules:
     login: { capacity: 10, refill_rate: 10, period: 1m }
+inspection:
+  enabled: true                      # look for exploit payloads; refuse them in enforce mode
+  exempt_paths: []                   # e.g. ["/webhooks/"]; prefixes that legitimately accept code
 judgment:
   mode: shadow                       # off | shadow | enforce
-  judge: typesafe                    # rules | typesafe | openai | mock
+  judge: onnx                        # onnx (local model and rules) | rules | mock
+  model:
+    dir: ""                          # empty: portcullis/model in the user's cache directory
+    precision: default               # default | int8 (faster, marginally less accurate)
+    auto_pull: false                 # download missing files at startup
+    workers: 1                       # CPU cores the model may use
   policy:
     l7_flood: [ { min_confidence: 0.8, tier: block }, { min_confidence: 0.6, tier: strict } ]
   guardrails:
@@ -138,43 +178,11 @@ judgment:
     block_requires_hard_evidence: true
 ```
 
-### Self-hosted and third-party models
-
-Besides TypeSafe, three judges run on models you host yourself. Auth is
-optional for all three: leave `api_key_env` empty, or name an environment
-variable that holds a bearer token.
-
-| `judgment.judge` | Talks to | Use it for |
-|---|---|---|
-| `systemone` | any server speaking TypeSafe's `POST /v1/systemone` API, such as a local [`jev-style serve`](https://github.com/lawrence3699/jev-style) | calibrated Jev-style decisions with no glue code |
-| `openai` + `format: jevstyle` | an OpenAI-compatible server that returns `top_logprobs` (LM Studio with a **GGUF** build, llama.cpp) | Jev-style decision models such as `chaoliangUNSW/Jev-Style-*-Decision` |
-| `openai` (default `format: json_schema`) | any OpenAI-compatible server (LM Studio, Ollama, vLLM) | general chat models; confidence is self-reported |
-
-```yaml
-judgment:
-  judge: systemone
-  timeout: 30s                         # local models need more than the 2s default
-  systemone:
-    base_url: http://127.0.0.1:8765    # `jev-style serve`
-    api_key_env: ""
-    max_suspects_per_call: 1
-```
-
-```yaml
-judgment:
-  judge: openai
-  timeout: 60s
-  openai:
-    base_url: http://localhost:1234/v1 # LM Studio; Ollama is http://localhost:11434/v1
-    model: jev-style-v2-calibrated     # the GGUF build's id from GET /v1/models
-    format: jevstyle
-```
-
-See [docs/OPERATIONS.md](docs/OPERATIONS.md#self-hosted-judges) for setup,
-the caveats, and measured results.
-
 Note that `refill_rate` is **tokens per `period`**: `refill_rate: 10, period: 1m`
 is ten per minute, and `capacity` is the burst.
+
+Upgrading from 1.x? The remote judges are gone and `onnx` is the default. The
+[changelog](CHANGELOG.md) lists what to change.
 
 ## API
 
@@ -210,6 +218,8 @@ Namespace `portcullis_`. The judgment plane adds `judge_requests_total`,
 `tier_transitions_total`, `active_tiers`, `tier_denials_total`,
 `guardrail_trips_total`, `breaker_state`, `signals_dropped_total`,
 `tracked_identities`, `detection_cycle_seconds` and `suspects_selected_total`.
+Inspection adds `inspection_findings_total{rule,action}`, and the model adds
+`model_requests_total{result}` and `model_inference_seconds`.
 
 No label carries an identity, a path or a user agent, and the resource label is
 restricted to configured rule names plus `other`.
@@ -222,9 +232,12 @@ short version:
 - Roll out in `shadow` for at least a week and compare decision records with
   ground truth.
 - Storage errors fail closed by default.
-- Only bucketed features, evidence flags and ≤ 8 truncated sampled paths leave
-  the process; never an IP or an API key.
-- Budget caps are hard stops: ≤ 12 calls/min and a daily token ceiling.
+- `portcullis admin mode` changes one replica until it restarts. To enforce on
+  all of them, set `judgment.mode` in the configuration.
+- Exploit payloads are refused only in `enforce` mode. Watch
+  `inspection_findings_total` in shadow first, and exempt endpoints that accept
+  code or queries by design.
+- The only outbound connection is the model download. Judging sends nothing.
 
 Measured performance: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -234,6 +247,7 @@ Measured performance: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 make ci             # build, go vet, golangci-lint, go test -race ./...
 make test-short     # unit tests only (skips the Redis integration tests)
 make e2e            # the end-to-end suite (build tag e2e)
+make test-model     # downloads the model and runs the tests that need it
 make bench          # benchmark smoke
 make proto          # regenerate from api/proto/portcullis/v1/portcullis.proto
 ```

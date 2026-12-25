@@ -27,9 +27,8 @@ type stubJudge struct {
 
 	// clk and advance let a test simulate how long the call itself took,
 	// distinct from however long detection took before it.
-	clk         *clock.Fake
-	advance     time.Duration
-	inputTokens int64
+	clk     *clock.Fake
+	advance time.Duration
 }
 
 func (s *stubJudge) Name() string { return s.name }
@@ -44,11 +43,6 @@ func (s *stubJudge) Judge(context.Context, []detect.Suspect) ([]judge.Verdict, e
 	}
 	return s.verdicts, nil
 }
-
-// InputTokens implements judge.UsageReporter.
-func (s *stubJudge) InputTokens() int64 { return s.inputTokens }
-
-var _ judge.UsageReporter = (*stubJudge)(nil)
 
 // stubAggregator serves a fixed snapshot.
 type stubAggregator struct {
@@ -164,7 +158,6 @@ func newFixture(t *testing.T, mode Mode) *fixture {
 		Policy:      stubPolicy{tier: policy.TierBlock},
 		TierConfigs: tierConfigFixture(),
 		Guardrails:  g,
-		Budget:      NewBudget(12, 0, f.clk),
 		Breaker:     NewBreaker(BreakerOptions{Failures: 2, OpenFor: 30 * time.Second, Clock: f.clk}),
 		Audit:       f.audit,
 		Observer:    f.observer,
@@ -299,63 +292,6 @@ func TestCycle_TimeoutIsReported(t *testing.T) {
 	calls := f.observer.ofKind(EventJudgeCall)
 	require.Len(t, calls, 1)
 	assert.Equal(t, OutcomeTimeout, calls[0].Outcome)
-}
-
-// TestCycle_BudgetSkip covers the per-minute call budget.
-func TestCycle_BudgetSkip(t *testing.T) {
-	f := newFixture(t, ModeEnforce)
-	f.controller.opts.Budget = NewBudget(1, 0, f.clk)
-
-	require.Len(t, f.controller.Cycle(context.Background()), 1)
-	require.Equal(t, int64(1), f.primary.calls.Load())
-
-	// The single call for this minute is spent.
-	assert.Empty(t, f.controller.Cycle(context.Background()))
-	assert.Equal(t, int64(1), f.primary.calls.Load(), "the judge must not be called again")
-
-	calls := f.observer.ofKind(EventJudgeCall)
-	require.Len(t, calls, 2)
-	assert.Equal(t, OutcomeBudgetSkip, calls[1].Outcome)
-}
-
-// TestCycle_DailyTokenBudgetStopsCalls covers the daily token cap.
-func TestCycle_DailyTokenBudgetStopsCalls(t *testing.T) {
-	f := newFixture(t, ModeEnforce)
-	budget := NewBudget(100, 10, f.clk)
-	f.controller.opts.Budget = budget
-
-	require.Len(t, f.controller.Cycle(context.Background()), 1)
-	budget.RecordTokens(10)
-
-	assert.Empty(t, f.controller.Cycle(context.Background()))
-	assert.Equal(t, int64(1), f.primary.calls.Load())
-}
-
-// TestCycle_ChargesReportedTokensAgainstBudget is the regression for H1: a
-// judge that reports its usage must have those tokens charged against the
-// daily budget automatically. Before the fix, only tests called
-// Budget.RecordTokens; the production Cycle path never did, so
-// max_input_tokens_per_day never took effect and judge_input_tokens_total
-// stayed at zero.
-func TestCycle_ChargesReportedTokensAgainstBudget(t *testing.T) {
-	f := newFixture(t, ModeEnforce)
-	f.primary.inputTokens = 7
-	budget := NewBudget(100, 20, f.clk)
-	f.controller.opts.Budget = budget
-
-	require.Len(t, f.controller.Cycle(context.Background()), 1)
-	assert.Equal(t, int64(7), budget.TokensUsed(), "usage reported by the judge must be charged automatically")
-
-	calls := f.observer.ofKind(EventJudgeCall)
-	require.Len(t, calls, 1)
-	assert.Equal(t, int64(7), calls[0].InputTokens, "judge_input_tokens_total is fed from this event")
-
-	// The daily cap now stops calls once the reported usage crosses it,
-	// without any test-side bookkeeping.
-	f.primary.inputTokens = 20
-	require.Len(t, f.controller.Cycle(context.Background()), 1)
-	assert.Equal(t, int64(27), budget.TokensUsed())
-	assert.Empty(t, f.controller.Cycle(context.Background()), "the daily cap must now block further calls")
 }
 
 // TestCycle_BreakerOpensAfterN covers the breaker opening on consecutive errors
@@ -601,4 +537,91 @@ func TestRun_RecoversAfterModeFlippedFromOff(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return len(f.observer.ofKind(EventCycle)) > 0
 	}, time.Second, 5*time.Millisecond, "a cycle must run once the mode flips on, without a restart")
+}
+
+// startRun runs the controller until the test ends.
+func (f *fixture) startRun(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.controller.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
+// TestTrigger_RunsACycleEarly checks that an obvious attack does not wait for
+// the next tick, that triggers do not pile up, and that shadow mode, which would
+// change nothing, does not hurry.
+func TestTrigger_RunsACycleEarly(t *testing.T) {
+	f := newFixture(t, ModeShadow)
+	f.controller.opts.Interval = time.Hour
+	f.startRun(t)
+
+	f.controller.Trigger()
+	time.Sleep(3 * earlyDelay)
+	require.Zero(t, f.primary.calls.Load(), "shadow mode waits for the tick")
+
+	require.NoError(t, f.controller.SetMode(ModeEnforce))
+	for range 100 {
+		f.controller.Trigger()
+	}
+	require.Eventually(t, func() bool {
+		_, blocked := f.tiers.Lookup(f.suspect.Identity, f.clk.Now())
+		return blocked
+	}, 3*earlyGap, time.Millisecond)
+	assert.Equal(t, int64(1), f.primary.calls.Load())
+
+	f.controller.Trigger()
+	time.Sleep(earlyGap / 2)
+	assert.Equal(t, int64(1), f.primary.calls.Load(), "early cycles keep their distance")
+}
+
+// TestEarlyCycle_SharesTheBlockAllowance checks that G5's limit on new blocks
+// holds per interval, however many early cycles there are in it.
+func TestEarlyCycle_SharesTheBlockAllowance(t *testing.T) {
+	f := newFixture(t, ModeEnforce)
+	f.controller.opts.Guardrails.MaxNewBlocksPerCycle = 1
+	f.controller.opts.Guardrails.MaxNonNormalFraction = 1
+	next := func(identity string) policy.Tier {
+		suspect := f.suspect
+		suspect.Identity = identity
+		f.controller.opts.Detector = &stubDetector{suspects: []detect.Suspect{suspect}}
+		records := f.controller.cycle(context.Background())
+		require.Len(t, records, 1)
+		return records[0].Applied
+	}
+	assert.Equal(t, policy.TierBlock, next("a"))
+	assert.Equal(t, policy.TierStrict, next("b"), "the allowance is spent")
+
+	f.controller.opts.Detector = &stubDetector{}
+	f.controller.Cycle(context.Background())
+	assert.Equal(t, policy.TierBlock, next("c"), "a regular cycle renews it")
+}
+
+// windowDetector turns every window into a suspect, so a test can see what the
+// controller handed over.
+type windowDetector struct{}
+
+func (windowDetector) Select(windows []signals.IdentityWindow, _ policy.TierStore, _ time.Time) []detect.Suspect {
+	var out []detect.Suspect
+	for i := range windows {
+		out = append(out, detect.Suspect{SuspectID: "s00", Identity: windows[i].Identity, Risk: windows[i].Risk})
+	}
+	return out
+}
+
+func TestCycle_RiskReachesDetectionAndAudit(t *testing.T) {
+	f := newFixture(t, ModeShadow)
+	f.controller.opts.Detector = windowDetector{}
+	f.controller.opts.Risks = func() map[string]float64 {
+		return map[string]float64{f.suspect.Identity: 0.8, "gone": 0.9}
+	}
+	records := f.controller.Cycle(context.Background())
+	require.Len(t, records, 1)
+	assert.InDelta(t, 0.8, records[0].Risk, 1e-9)
 }

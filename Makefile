@@ -1,4 +1,4 @@
-.PHONY: all build test test-short test-integration e2e bench lint fmt tidy proto docker docker-demo ci demo demo-outage demo-down clean install-tools help
+.PHONY: all build test test-short test-integration e2e test-model bench lint fmt tidy proto docker docker-demo ci demo demo-down clean install-tools help
 
 # Variables
 BINARY_NAME=portcullis
@@ -57,6 +57,13 @@ test-integration:
 e2e:
 	@echo "Running e2e tests..."
 	go test -race -tags e2e ./test/e2e/...
+
+# Run the tests that need the request classifier, downloading it if necessary
+MODEL_DIR?=$(CURDIR)/$(BUILD_DIR)/model
+test-model: build
+	./$(BUILD_DIR)/$(BINARY_NAME) model pull -config configs/config.example.yaml -dir $(MODEL_DIR)
+	PORTCULLIS_JUDGMENT_MODEL_DIR=$(MODEL_DIR) go test -race -count=1 ./internal/model/...
+	PORTCULLIS_JUDGMENT_MODEL_DIR=$(MODEL_DIR) go test -race -count=1 -tags e2e ./test/e2e/...
 
 # Run benchmarks
 bench:
@@ -131,34 +138,15 @@ DEMO_COMPOSE=docker compose -f $(DEMO_DIR)/docker-compose.yaml
 DEMO_ADMIN_URL=http://127.0.0.1:8001
 DEMO_ADMIN_TOKEN=demo-admin-token
 DEMO_TRAFFIC_SECONDS?=120
-# Judge selection:
-#   JUDGE=mockjev (default) runs the real TypeSafe client against the fake
-#                           server in the stack, so no API key is needed.
-#   JUDGE=typesafe          points the same client at api.typesafe.ai and
-#                           requires TYPESAFE_API_KEY to be set.
-JUDGE?=mockjev
-ifeq ($(JUDGE),typesafe)
-DEMO_TYPESAFE_BASE_URL=https://api.typesafe.ai
-else
-DEMO_TYPESAFE_BASE_URL=http://mockjev:8099
-endif
 
 # Bring the demo stack up, drive it, and print the live tier table.
-#   make demo                  fake TypeSafe judge, no API key needed
-#   make demo JUDGE=typesafe   real TypeSafe judge, needs TYPESAFE_API_KEY
 demo: build
-ifeq ($(JUDGE),typesafe)
-	@if [ -z "$$TYPESAFE_API_KEY" ]; then \
-		echo "JUDGE=typesafe needs TYPESAFE_API_KEY to be set" >&2; exit 1; \
-	fi
-endif
-	@echo "Starting the demo stack (judge=$(JUDGE))..."
-	TYPESAFE_BASE_URL=$(DEMO_TYPESAFE_BASE_URL) TYPESAFE_API_KEY=$${TYPESAFE_API_KEY} \
-		$(DEMO_COMPOSE) up -d --build redis upstream mockjev gateway-a gateway-b nginx
+	@echo "Starting the demo stack..."
+	$(DEMO_COMPOSE) up -d --build redis upstream model gateway-a gateway-b nginx
 	@echo "Waiting for the gateway to be ready..."
 	@for i in $$(seq 1 60); do 		if curl -sf http://127.0.0.1:8001/ready >/dev/null 2>&1; then break; fi; 		sleep 1; 	done
 	@echo "Generating $(DEMO_TRAFFIC_SECONDS)s of mixed traffic..."
-	$(DEMO_COMPOSE) --profile tools run --rm -T trafficgen 		trafficgen -scenario mixed -duration $(DEMO_TRAFFIC_SECONDS)s -target http://nginx:8000 &
+	$(DEMO_COMPOSE) --profile tools run --build --rm -T trafficgen 		trafficgen -scenario mixed -duration $(DEMO_TRAFFIC_SECONDS)s -target http://nginx:8000 &
 	@sleep 2
 	@echo "Live tier table (Ctrl-C to stop watching; traffic keeps flowing):"
 	-./$(BUILD_DIR)/$(BINARY_NAME) admin tiers --watch --interval 2s 		--url $(DEMO_ADMIN_URL) --token $(DEMO_ADMIN_TOKEN)
@@ -170,15 +158,6 @@ endif
 	@echo
 	@echo "Flip to enforce with:"
 	@echo "  ./$(BUILD_DIR)/$(BINARY_NAME) admin mode --url $(DEMO_ADMIN_URL) --token $(DEMO_ADMIN_TOKEN) enforce"
-
-# Show the breaker opening while traffic keeps flowing.
-demo-outage: 
-	@echo "Failing the judge for 30s..."
-	curl -sf -X POST -d '{"fail_rate":1}' http://127.0.0.1:8099/chaos >/dev/null
-	sleep 30
-	curl -sf -X POST -d '{"fail_rate":0}' http://127.0.0.1:8099/chaos >/dev/null
-	@echo "Judge recovered. Breaker state and tiers:"
-	-./$(BUILD_DIR)/$(BINARY_NAME) admin tiers --url $(DEMO_ADMIN_URL) --token $(DEMO_ADMIN_TOKEN)
 
 # Tear the demo stack down, including volumes.
 demo-down:
@@ -214,6 +193,7 @@ help:
 	@echo "  test-short       - Run unit tests only"
 	@echo "  test-integration - Run integration tests"
 	@echo "  e2e              - Run end-to-end tests"
+	@echo "  test-model       - Run the tests that need the request classifier"
 	@echo "  bench            - Run benchmarks"
 	@echo "  test-coverage    - Run tests with coverage report"
 	@echo "  test-pkg PKG=x   - Run tests for a specific package"
@@ -224,8 +204,7 @@ help:
 	@echo "  deps             - Download dependencies"
 	@echo "  proto            - Generate protobuf code"
 	@echo "  docker           - Build Docker image"
-	@echo "  demo             - Run the demo stack (JUDGE=typesafe for the real model)"
-	@echo "  demo-outage      - Fail the judge for 30s and show fail-static behavior"
+	@echo "  demo             - Run the demo stack"
 	@echo "  demo-down        - Tear the demo stack down"
 	@echo "  docker-run       - Build and run the container"
 	@echo "  clean            - Clean build artifacts"

@@ -35,7 +35,6 @@ type Metrics struct {
 	JudgeRequests     *prometheus.CounterVec
 	JudgeLatency      *prometheus.HistogramVec
 	JudgeSuspects     prometheus.Histogram
-	JudgeInputTokens  prometheus.Counter
 	Verdicts          *prometheus.CounterVec
 	TierTransitions   *prometheus.CounterVec
 	ActiveTiers       *prometheus.GaugeVec
@@ -46,6 +45,10 @@ type Metrics struct {
 	TrackedIdentities prometheus.Gauge
 	DetectionCycle    prometheus.Histogram
 	SuspectsSelected  prometheus.Counter
+
+	InspectionFindings *prometheus.CounterVec
+	ModelRequests      *prometheus.CounterVec
+	ModelInference     prometheus.Histogram
 }
 
 // DefaultMetrics is the global metrics instance.
@@ -197,14 +200,6 @@ func NewMetrics(namespace string) *Metrics {
 			},
 		),
 
-		JudgeInputTokens: promauto.NewCounter(
-			prometheus.CounterOpts{
-				Namespace: namespace,
-				Name:      "judge_input_tokens_total",
-				Help:      "Input tokens reported by judges",
-			},
-		),
-
 		Verdicts: promauto.NewCounterVec(
 			prometheus.CounterOpts{
 				Namespace: namespace,
@@ -289,6 +284,33 @@ func NewMetrics(namespace string) *Metrics {
 				Namespace: namespace,
 				Name:      "suspects_selected_total",
 				Help:      "Suspects selected across all detection cycles",
+			},
+		),
+
+		InspectionFindings: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "inspection_findings_total",
+				Help:      "Requests matched by inspection, by rule and by whether they were refused",
+			},
+			[]string{"rule", "action"},
+		),
+
+		ModelRequests: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "model_requests_total",
+				Help:      "Requests handed to the request classifier, by result",
+			},
+			[]string{"result"},
+		),
+
+		ModelInference: promauto.NewHistogram(
+			prometheus.HistogramOpts{
+				Namespace: namespace,
+				Name:      "model_inference_seconds",
+				Help:      "Duration of one run of the request classifier; requests answered from its cache have none",
+				Buckets:   []float64{.001, .0025, .005, .01, .025, .05, .1, .25, 1},
 			},
 		),
 	}

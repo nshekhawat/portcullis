@@ -253,6 +253,26 @@ func TestGuardrail_G5(t *testing.T) {
 	})
 }
 
+// TestGuardrail_G5_SuspectDoesNotCountAgainstItself checks that an identity
+// escalated one tier at a time is not stopped by its own first step, which in a
+// population under fifty is already more than the default 2%.
+func TestGuardrail_G5_SuspectDoesNotCountAgainstItself(t *testing.T) {
+	g := guardrailsFixture(t)
+	in := baseInput(t)
+	in.Suspect.Evidence = nil
+	in.CurrentSet, in.Current = true, policy.TierEntry{Tier: policy.TierWatch, Until: in.Now.Add(time.Hour), Source: "judge:onnx"}
+	in.ActiveIdentities, in.NonNormalIdentities = 3, 1
+
+	out := g.Apply(in)
+	assert.Equal(t, policy.TierThrottle, out.Tier)
+	assert.NotContains(t, out.Applied, GuardrailBlastRadius)
+
+	in.NonNormalIdentities = 2
+	out = g.Apply(in)
+	assert.Equal(t, policy.TierWatch, out.Tier, "another identity still counts")
+	assert.Contains(t, out.Applied, GuardrailBlastRadius)
+}
+
 // TestGuardrail_G6 covers manual entries winning over judge output.
 func TestGuardrail_G6(t *testing.T) {
 	g := guardrailsFixture(t)
