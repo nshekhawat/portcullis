@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -461,5 +462,38 @@ func BenchmarkInspect(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestText(t *testing.T) {
+	tests := []struct {
+		name string
+		view *View
+		want string
+	}{
+		{"path only", Describe("GET", "/a%20b", ""), "method=GET path=/a b"},
+		{"query is decoded", Describe("GET", "/s?q=a%2Bb+c&x&y=%2527", ""), "method=GET path=/s query=q=a+b c&x&y='"},
+		{"form body is decoded", &View{
+			Method: "POST", RawPath: "/login", ContentType: "application/x-www-form-urlencoded", Body: []byte("u=a%40b&p=1"),
+		}, "method=POST path=/login body=u=a@b&p=1"},
+		{"other bodies are kept", &View{
+			Method: "POST", RawPath: "/x", ContentType: "application/json", Body: []byte("{\n  \"a\":  \"%41\"\n}"),
+		}, `method=POST path=/x body={ "a": "%41" }`},
+		{"tokens are masked", Describe("GET", "/cb?t=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln", ""), "method=GET path=/cb query=t=REDACTED_JWT"},
+		{"broken text is replaced", Describe("GET", "/%ff", ""), "method=GET path=/\uFFFD"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) { assert.Equal(t, tt.want, tt.view.Text()) })
+	}
+	long := Describe("GET", "/s?q="+strings.Repeat("é", 4096), "").Text()
+	assert.LessOrEqual(t, len(long), maxTextBytes+4)
+	assert.True(t, utf8.ValidString(long))
+}
+
+func BenchmarkText(b *testing.B) {
+	v := Describe("GET", "/api/v1/orders/42?page=2&limit=50&sort=created", "")
+	b.ReportAllocs()
+	for b.Loop() {
+		_ = v.Text()
 	}
 }

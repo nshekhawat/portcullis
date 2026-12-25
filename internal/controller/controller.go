@@ -36,6 +36,9 @@ type Options struct {
 	Fallback judge.Judge
 	Timeout  time.Duration
 
+	// Risks returns the request classifier's risk by identity. Optional.
+	Risks func() map[string]float64
+
 	Detector   detect.Detector
 	Aggregator signals.Aggregator
 	Tiers      policy.TierStore
@@ -57,8 +60,11 @@ type Controller struct {
 	modeMu sync.RWMutex
 	mode   Mode
 
-	// newBlocksThisCycle is reset at the start of each cycle and meters how
-	// many identities may newly enter the block tier.
+	// early asks Run for a cycle before the next tick.
+	early chan struct{}
+
+	// newBlocksThisCycle is reset at the start of each regular cycle and meters
+	// how many identities may newly enter the block tier.
 	newBlocksThisCycle int
 	// decisionSeq makes decision ids unique within a process.
 	decisionSeq uint64
@@ -83,7 +89,7 @@ func New(opts Options) *Controller {
 	if opts.Interval <= 0 {
 		opts.Interval = 10 * time.Second
 	}
-	return &Controller{opts: opts, mode: opts.Mode}
+	return &Controller{opts: opts, mode: opts.Mode, early: make(chan struct{}, 1)}
 }
 
 // Mode returns the judgment mode in force.
@@ -115,7 +121,29 @@ func (c *Controller) SetMode(mode Mode) error {
 	return nil
 }
 
-// Run executes cycles until the context is canceled.
+const (
+	// earlyGap is the least time between an early cycle and the one before it.
+	earlyGap = time.Second
+	// earlyDelay lets the requests that caused an early cycle finish and reach
+	// the aggregator first.
+	earlyDelay = 100 * time.Millisecond
+)
+
+// Trigger asks for a cycle soon instead of at the next tick, because an attack
+// has become obvious. It never blocks, and calling it often is harmless. Only
+// enforce mode has a reason to hurry.
+func (c *Controller) Trigger() {
+	if c.Mode() != ModeEnforce {
+		return
+	}
+	select {
+	case c.early <- struct{}{}:
+	default:
+	}
+}
+
+// Run executes cycles until the context is canceled: one per interval, and
+// early ones when Trigger asks for them.
 //
 // The ticker keeps running even when the mode is "off": Cycle is a no-op in
 // that mode, but the loop must still be alive so that an operator flipping
@@ -128,6 +156,7 @@ func (c *Controller) Run(ctx context.Context) {
 
 	ticker := time.NewTicker(c.opts.Interval)
 	defer ticker.Stop()
+	last := time.Now()
 
 	for {
 		select {
@@ -135,7 +164,15 @@ func (c *Controller) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			c.Cycle(ctx)
+		case <-c.early:
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(max(earlyDelay, time.Until(last.Add(earlyGap)))):
+			}
+			c.cycle(ctx)
 		}
+		last = time.Now()
 	}
 }
 
@@ -150,6 +187,13 @@ func (c *Controller) Run(ctx context.Context) {
 // admin "run one cycle now" endpoint, must do the same: never call it from
 // more than one goroutine at a time, and never overlap it with Run.
 func (c *Controller) Cycle(ctx context.Context) []DecisionRecord {
+	c.newBlocksThisCycle = 0
+	return c.cycle(ctx)
+}
+
+// cycle is Cycle without a fresh allowance of new blocks (G5). Early cycles use
+// it directly, so that they cannot add up to more blocks per interval.
+func (c *Controller) cycle(ctx context.Context) []DecisionRecord {
 	// The mode is captured once, here, and threaded through the rest of the
 	// cycle explicitly. Reading c.Mode() again later would let an operator's
 	// mid-cycle SetMode call apply to some verdicts in a batch and not others,
@@ -162,9 +206,15 @@ func (c *Controller) Cycle(ctx context.Context) []DecisionRecord {
 	}
 
 	started := c.opts.Clock.Now()
-	c.newBlocksThisCycle = 0
 
 	windows := c.opts.Aggregator.Snapshot(started)
+	if c.opts.Risks != nil {
+		if risks := c.opts.Risks(); len(risks) > 0 {
+			for i := range windows {
+				windows[i].Risk = risks[windows[i].Identity]
+			}
+		}
+	}
 	suspects := c.opts.Detector.Select(windows, c.opts.Tiers, started)
 	c.opts.Observer.Observe(Event{Kind: EventSuspectsSelected, Count: len(suspects)})
 
@@ -300,6 +350,7 @@ func (c *Controller) apply(
 			SuspectID:  suspect.SuspectID,
 			Score:      suspect.Score,
 			Evidence:   suspect.Evidence,
+			Risk:       suspect.Risk,
 			Features:   suspect.Features,
 			Judge:      active.Name(),
 			Model:      verdict.Model,

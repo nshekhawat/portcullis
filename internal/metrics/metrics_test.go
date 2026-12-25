@@ -171,6 +171,11 @@ func newTestMetrics() *Metrics {
 			prometheus.CounterOpts{Namespace: "test", Name: "inspection_findings_total"},
 			[]string{"rule", "action"},
 		),
+		ModelRequests: prometheus.NewCounterVec(
+			prometheus.CounterOpts{Namespace: "test", Name: "model_requests_total"},
+			[]string{"result"},
+		),
+		ModelInference: prometheus.NewHistogram(prometheus.HistogramOpts{Namespace: "test", Name: "model_inference_seconds"}),
 	}
 }
 

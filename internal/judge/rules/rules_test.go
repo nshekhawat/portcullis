@@ -288,7 +288,7 @@ func TestRules_Judge(t *testing.T) {
 		SuspectID:     "s00",
 		Label:         judge.LabelVulnerabilityScanner,
 		Confidence:    0.9,
-		Probabilities: probabilities(judge.LabelVulnerabilityScanner, 0.9),
+		Probabilities: judge.Spread(judge.LabelVulnerabilityScanner, 0.9),
 		Judge:         "rules",
 		Model:         "",
 	}, got[0])
@@ -307,7 +307,7 @@ func TestRules_ProbabilitiesSumToOne(t *testing.T) {
 
 	for _, r := range ruleTable {
 		t.Run(string(r.label), func(t *testing.T) {
-			p := probabilities(r.label, r.confidence)
+			p := judge.Spread(r.label, r.confidence)
 			require.Len(t, p, len(labels))
 
 			var sum float64

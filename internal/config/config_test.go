@@ -699,12 +699,18 @@ func TestModelConfig(t *testing.T) {
 		Dir: "/var/lib/model", Precision: "int8", AutoPull: true, Workers: 1, Threshold: 2,
 	}, cfg.Judgment.Model)
 
-	for name, change := range map[string]func(*ModelConfig){
-		"precision": func(m *ModelConfig) { m.Precision = "fp64" },
-		"workers":   func(m *ModelConfig) { m.Workers = 0 },
+	for want, change := range map[string]func(*Config){
+		"model.precision":    func(c *Config) { c.Judgment.Model.Precision = "fp64" },
+		"model.workers":      func(c *Config) { c.Judgment.Model.Workers = 0 },
+		"inspection.enabled": func(c *Config) { c.Inspection.Enabled = false },
+		"fallback_judge":     func(c *Config) { c.Judgment.FallbackJudge = JudgeONNX },
 	} {
-		cfg := DefaultConfig()
-		change(&cfg.Judgment.Model)
-		assert.ErrorContains(t, cfg.Validate(), "model."+name)
+		broken := DefaultConfig()
+		change(broken)
+		assert.ErrorContains(t, broken.Validate(), want)
 	}
+	cfg = DefaultConfig()
+	assert.Equal(t, JudgeONNX, cfg.Judgment.Judge)
+	cfg.Judgment.Judge, cfg.Inspection.Enabled = JudgeRules, false
+	assert.NoError(t, cfg.Validate(), "the rules judge does without inspection")
 }

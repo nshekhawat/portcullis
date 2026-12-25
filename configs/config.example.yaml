@@ -121,10 +121,18 @@ detection:
 
 judgment:
   mode: shadow                   # off | shadow | enforce
-  judge: rules                   # rules | mock
+  judge: onnx                    # onnx (local model and rules) | rules | mock
   fallback_judge: rules          # used while the primary's breaker is open
   timeout: 2s
   circuit_breaker: { failures: 3, open_for: 30s }
+  model:                         # the request classifier behind "judge: onnx"
+    dir: ""                      # empty: portcullis/model in the user's cache directory
+    precision: default           # default | int8 (faster, marginally less accurate)
+    library: ""                  # ONNX Runtime library; empty: the one in dir, or else the system's
+    auto_pull: false             # download missing files at startup; or run "portcullis model pull" once
+    source: ""                   # mirror to download from instead of the default addresses
+    workers: 1                   # requests scored at once, which is how many CPU cores the model may use
+    threshold: 2.0               # score from which a request is suspicious
   policy:                        # label -> [{min_confidence, tier}, ...], highest first
     legitimate_burst:      [ { min_confidence: 0.0,  tier: normal } ]
     benign_crawler:        [ { min_confidence: 0.0,  tier: normal } ]

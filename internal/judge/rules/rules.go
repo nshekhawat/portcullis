@@ -160,7 +160,7 @@ func (j *Judge) Judge(ctx context.Context, suspects []detect.Suspect) ([]judge.V
 			SuspectID:     s.SuspectID,
 			Label:         label,
 			Confidence:    confidence,
-			Probabilities: probabilities(label, confidence),
+			Probabilities: judge.Spread(label, confidence),
 			Judge:         Name,
 			Model:         "",
 		})
@@ -177,19 +177,6 @@ func classify(s *detect.Suspect) (label judge.Label, confidence float64) {
 		}
 	}
 	return fallbackLabel, fallbackConfidence
-}
-
-// probabilities puts confidence on chosen and spreads the remaining
-// probability evenly over the other labels, so the map always sums to 1.
-func probabilities(chosen judge.Label, confidence float64) map[judge.Label]float64 {
-	labels := judge.Labels()
-	spread := (1 - confidence) / float64(len(labels)-1)
-	p := make(map[judge.Label]float64, len(labels))
-	for _, label := range labels {
-		p[label] = spread
-	}
-	p[chosen] = confidence
-	return p
 }
 
 // hasEvidence reports whether a suspect carries the named hard-evidence flag.

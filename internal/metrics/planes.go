@@ -1,7 +1,10 @@
 package metrics
 
 import (
+	"time"
+
 	"github.com/nshekhawat/portcullis/internal/controller"
+	"github.com/nshekhawat/portcullis/internal/scoring"
 	"github.com/nshekhawat/portcullis/internal/signals"
 )
 
@@ -93,8 +96,32 @@ func (o *SignalsObserver) RecordTracked(n int) {
 	o.metrics.TrackedIdentities.Set(float64(n))
 }
 
+// ScoringObserver adapts the request classifier's events to metrics.
+type ScoringObserver struct {
+	metrics *Metrics
+}
+
+// NewScoringObserver returns an observer for the request scorer.
+func NewScoringObserver(m *Metrics) *ScoringObserver {
+	if m == nil {
+		m = DefaultMetrics
+	}
+	return &ScoringObserver{metrics: m}
+}
+
+// RecordScored counts one request by its result.
+func (o *ScoringObserver) RecordScored(result string) {
+	o.metrics.ModelRequests.WithLabelValues(result).Inc()
+}
+
+// RecordInference reports how long one run of the model took.
+func (o *ScoringObserver) RecordInference(d time.Duration) {
+	o.metrics.ModelInference.Observe(d.Seconds())
+}
+
 // Ensure the adapters satisfy their contracts.
 var (
+	_ scoring.Observer    = (*ScoringObserver)(nil)
 	_ controller.Observer = (*ControllerObserver)(nil)
 	_ signals.Observer    = (*SignalsObserver)(nil)
 )

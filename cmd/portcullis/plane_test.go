@@ -23,7 +23,7 @@ func TestBuildJudge_UnknownNameFails(t *testing.T) {
 	cfg.Judgment.Judge = "typesafe"
 	cfg.Judgment.FallbackJudge = "openai"
 
-	_, err := buildJudge(cfg, zap.NewNop())
+	_, err := buildJudge(cfg, nil, zap.NewNop())
 	require.ErrorContains(t, err, "judgment.judge")
 	_, err = buildFallbackJudge(cfg, zap.NewNop())
 	require.ErrorContains(t, err, "judgment.fallback_judge")
@@ -87,7 +87,7 @@ func TestBuildGuard_ExemptionsMatchTheGuardrails(t *testing.T) {
 		Tier: policy.TierWatch, Until: time.Now().Add(time.Hour), Source: "judge:rules",
 	}))
 	ctrl := controller.New(controller.Options{Mode: controller.ModeEnforce})
-	g := buildGuard(cfg, ctrl, &guardrails, tiers, zap.NewNop())
+	g := buildGuard(cfg, ctrl, &guardrails, tiers, nil, zap.NewNop())
 
 	refused := func(identity string) bool {
 		return g.Inspect(identity, httptest.NewRequest(http.MethodGet, "/.env", nil)).Refused
@@ -102,5 +102,5 @@ func TestBuildGuard_ExemptionsMatchTheGuardrails(t *testing.T) {
 	assert.False(t, refused("203.0.113.4"), "shadow mode never refuses")
 
 	cfg.Inspection.Enabled = false
-	assert.Nil(t, buildGuard(cfg, ctrl, &guardrails, tiers, zap.NewNop()))
+	assert.Nil(t, buildGuard(cfg, ctrl, &guardrails, tiers, nil, zap.NewNop()))
 }

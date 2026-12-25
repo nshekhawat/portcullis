@@ -196,7 +196,7 @@ func RateLimitMiddleware(limiter *ratelimiter.RateLimiter, config *RateLimitConf
 			// Denied requests are the interesting ones: record them too, with
 			// the denial status already written.
 			if record != nil {
-				record(c, key, resource, false, guard.Check{})
+				record(c, key, resource, false, &guard.Check{})
 			}
 			return
 		}
@@ -210,20 +210,20 @@ func RateLimitMiddleware(limiter *ratelimiter.RateLimiter, config *RateLimitConf
 			c.Next()
 		}
 		if record != nil {
-			record(c, key, resource, !check.Refused, check)
+			record(c, key, resource, !check.Refused, &check)
 		}
 	}
 }
 
 // recorder observes one finished request.
-type recorder func(c *gin.Context, identity, route string, allowed bool, check guard.Check)
+type recorder func(c *gin.Context, identity, route string, allowed bool, check *guard.Check)
 
 // newRecorder adapts a signals recorder to the middleware's per-request state.
 //
 // It runs after the handler so the status code is known. The recorder itself
 // must not block, which is what keeps this off the latency path.
 func newRecorder(rec signals.Recorder, routeOf func(*gin.Context) string) recorder {
-	return func(c *gin.Context, identity, route string, allowed bool, check guard.Check) {
+	return func(c *gin.Context, identity, route string, allowed bool, check *guard.Check) {
 		if routeOf != nil {
 			route = routeOf(c)
 		}
@@ -241,7 +241,7 @@ func newRecorder(rec signals.Recorder, routeOf func(*gin.Context) string) record
 			Status:   status,
 			UAFamily: signals.ClassifyUA(c.GetHeader("User-Agent")),
 			Allowed:  allowed,
-			Threat:   check.Threat(status),
+			Threat:   check.Finish(status),
 			At:       time.Now(),
 		})
 	}

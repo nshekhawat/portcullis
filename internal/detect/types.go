@@ -90,6 +90,9 @@ type Suspect struct {
 	Score float64
 	// Evidence holds hard-evidence flag names, if any.
 	Evidence []string
+	// Risk is the request classifier's risk, from 0 to 1. It is a reason to look
+	// closer, not hard evidence.
+	Risk float64
 	// Features is the bucketed view sent to judges.
 	Features SemanticFeatures
 }
@@ -122,6 +125,7 @@ type Weights struct {
 	LowTimingCV     float64
 	ServerErrorLoop float64
 	Exploit         float64
+	Risk            float64
 }
 
 // DefaultWeights returns the tuned feature weights.
@@ -135,6 +139,7 @@ func DefaultWeights() Weights {
 		LowTimingCV:     1.0,
 		ServerErrorLoop: 1.5,
 		Exploit:         3.0,
+		Risk:            2.0,
 	}
 }
 
@@ -151,8 +156,14 @@ type Options struct {
 	Allowlist []string
 	// HardEvidence configures the deterministic evidence rules.
 	HardEvidence HardEvidenceOptions
+	// MinRisk is the classifier risk that makes a suspect without a minimum of
+	// traffic or score. Zero uses the default.
+	MinRisk float64
 	// Weights scales the scoring features.
 	Weights Weights
+	// Interval is the time between regular cycles. Cycles that follow sooner
+	// than half of it do not count towards baselines. Zero counts all.
+	Interval time.Duration
 	// BaselineHalfLife is the EWMA half-life of the rolling baseline.
 	BaselineHalfLife time.Duration
 }
@@ -167,6 +178,7 @@ const (
 	DefaultMinAuthTries = 10
 	DefaultHalfLife     = 10 * time.Minute
 	DefaultExploits     = 3
+	DefaultMinRisk      = 0.6
 )
 
 // WithDefaults fills in unset options.
@@ -193,6 +205,9 @@ func (o Options) WithDefaults() Options {
 	}
 	if o.HardEvidence.ExploitRequests <= 0 {
 		o.HardEvidence.ExploitRequests = DefaultExploits
+	}
+	if o.MinRisk <= 0 {
+		o.MinRisk = DefaultMinRisk
 	}
 	if o.BaselineHalfLife <= 0 {
 		o.BaselineHalfLife = DefaultHalfLife

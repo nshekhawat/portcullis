@@ -32,6 +32,7 @@ type DecisionRecord struct {
 	SuspectID  string                  `json:"suspect_id"`
 	Score      float64                 `json:"score"`
 	Evidence   []string                `json:"evidence,omitempty"`
+	Risk       float64                 `json:"model_risk,omitempty"`
 	Features   detect.SemanticFeatures `json:"features"`
 	Judge      string                  `json:"judge"`
 	Model      string                  `json:"model,omitempty"`

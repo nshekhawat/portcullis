@@ -146,6 +146,10 @@ type IdentityWindow struct {
 	Exploits   int64
 	Tools      int64
 
+	// Risk is how much the request classifier holds against the identity, from 0
+	// to 1. The aggregator leaves it at zero; the controller fills it in.
+	Risk float64
+
 	// Routes holds up to MaxRoutes distinct route templates, in first-seen order.
 	Routes []string
 	// SampledPaths holds up to SampledPathsPerIdentity raw paths, reservoir

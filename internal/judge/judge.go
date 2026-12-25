@@ -73,6 +73,19 @@ func ParseLabel(s string) (Label, error) {
 	return "", fmt.Errorf("unknown label %q", s)
 }
 
+// Spread puts confidence on one label and divides the rest evenly over the
+// others, so the probabilities always sum to 1.
+func Spread(chosen Label, confidence float64) map[Label]float64 {
+	labels := Labels()
+	rest := (1 - confidence) / float64(len(labels)-1)
+	p := make(map[Label]float64, len(labels))
+	for _, label := range labels {
+		p[label] = rest
+	}
+	p[chosen] = confidence
+	return p
+}
+
 // Verdict is one judge's answer for one suspect.
 type Verdict struct {
 	SuspectID     string

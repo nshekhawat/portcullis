@@ -47,6 +47,8 @@ type Metrics struct {
 	SuspectsSelected  prometheus.Counter
 
 	InspectionFindings *prometheus.CounterVec
+	ModelRequests      *prometheus.CounterVec
+	ModelInference     prometheus.Histogram
 }
 
 // DefaultMetrics is the global metrics instance.
@@ -292,6 +294,24 @@ func NewMetrics(namespace string) *Metrics {
 				Help:      "Requests matched by inspection, by rule and by whether they were refused",
 			},
 			[]string{"rule", "action"},
+		),
+
+		ModelRequests: promauto.NewCounterVec(
+			prometheus.CounterOpts{
+				Namespace: namespace,
+				Name:      "model_requests_total",
+				Help:      "Requests handed to the request classifier, by result",
+			},
+			[]string{"result"},
+		),
+
+		ModelInference: promauto.NewHistogram(
+			prometheus.HistogramOpts{
+				Namespace: namespace,
+				Name:      "model_inference_seconds",
+				Help:      "Duration of one run of the request classifier; requests answered from its cache have none",
+				Buckets:   []float64{.001, .0025, .005, .01, .025, .05, .1, .25, 1},
+			},
 		),
 	}
 }

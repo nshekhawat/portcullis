@@ -7,16 +7,25 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/nshekhawat/portcullis/internal/config"
+	"github.com/nshekhawat/portcullis/internal/inspect"
+	"github.com/nshekhawat/portcullis/internal/metrics"
 	"github.com/nshekhawat/portcullis/internal/model"
+	"github.com/nshekhawat/portcullis/internal/scoring"
+	"github.com/nshekhawat/portcullis/internal/signals"
 )
 
 const modelUsage = `Usage:
   portcullis model pull  [flags]  Download the request classifier and ONNX Runtime
-  portcullis model check [flags]  Load the installed classifier and score a request
+  portcullis model check [flags] [request ...]
+                                  Load the installed classifier and score requests,
+                                  each written like "GET /search?q=shoes"
 
 The flags default to judgment.model in the configuration.
 `
@@ -63,7 +72,7 @@ func runModel(args []string) error {
 	}
 
 	if command == "check" {
-		return checkModel(&settings)
+		return checkModel(&settings, fs.Args())
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -103,21 +112,96 @@ func modelDir(settings *config.ModelConfig) (string, error) {
 	return model.DefaultDir()
 }
 
-// checkModel proves that the classifier loads and answers.
-func checkModel(settings *config.ModelConfig) error {
-	classifier, err := loadModel(settings)
-	if err != nil {
-		return err
-	}
-	defer classifier.Close()
+// classifier is the loaded model with the scorer that feeds it. A nil
+// classifier, which is what every judge but "onnx" runs with, does nothing.
+type classifier struct {
+	model  *model.Classifier
+	scorer *scoring.Scorer
+}
 
-	const sample = "method=GET path=/.env"
-	started := time.Now()
-	score, err := classifier.Score(sample)
+// buildClassifier loads the model and starts scoring if the configured judge
+// needs it.
+func buildClassifier(ctx context.Context, cfg *config.Config, onSuspect func(), logger *zap.Logger) (*classifier, error) {
+	if cfg.Judgment.Judge != config.JudgeONNX {
+		return nil, nil
+	}
+	settings := &cfg.Judgment.Model
+	if settings.AutoPull {
+		if err := pullModel(ctx, settings, func(line string) { logger.Info("model: " + line) }); err != nil {
+			return nil, fmt.Errorf("judgment.model.auto_pull: %w", err)
+		}
+	}
+	loaded, err := loadModel(settings)
+	if err != nil {
+		hint := `set judgment.judge to "rules" to run without the model`
+		if errors.Is(err, model.ErrNotInstalled) {
+			hint = `run "portcullis model pull" or set judgment.model.auto_pull, or ` + hint
+		}
+		return nil, fmt.Errorf("judgment.judge %q: %w (%s)", config.JudgeONNX, err, hint)
+	}
+	return &classifier{
+		model: loaded,
+		scorer: scoring.New(scoring.Options{
+			Model: loaded, Threshold: settings.Threshold, Workers: settings.Workers,
+			OnSuspect: onSuspect, Observer: metrics.NewScoringObserver(metrics.DefaultMetrics),
+		}),
+	}, nil
+}
+
+// risks returns the source of model risks for the controller.
+func (c *classifier) risks() func() map[string]float64 {
+	if c == nil {
+		return nil
+	}
+	return c.scorer.Risks
+}
+
+// score returns the receiver of served requests for the guard.
+func (c *classifier) score() func(string, *inspect.View, int, signals.Threat) {
+	if c == nil {
+		return nil
+	}
+	return c.scorer.Submit
+}
+
+// close stops scoring and releases the model.
+func (c *classifier) close() {
+	if c != nil {
+		c.scorer.Close()
+		c.model.Close()
+	}
+}
+
+// checkModel proves that the classifier loads and answers, and shows what it and
+// the inspection rules make of each request.
+func checkModel(settings *config.ModelConfig, requests []string) error {
+	loaded, err := loadModel(settings)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("model %s works: %q scored %.2f in %s (threshold %.2f)\n",
-		classifier.Version(), sample, score, time.Since(started).Round(100*time.Microsecond), settings.Threshold)
+	defer loaded.Close()
+
+	if len(requests) == 0 {
+		requests = []string{"GET /", "GET /.env"}
+	}
+	rules := inspect.New(inspect.Options{})
+	fmt.Printf("model %s loaded, requests are suspicious from %.1f\n", loaded.Version(), settings.Threshold)
+	for _, request := range requests {
+		method, target, ok := strings.Cut(request, " ")
+		if !ok {
+			return fmt.Errorf("%q is not a request: write it like \"GET /search?q=shoes\"", request)
+		}
+		view := inspect.Describe(method, target, "")
+		started := time.Now()
+		score, err := loaded.Score(view.Text())
+		if err != nil {
+			return err
+		}
+		rule := rules.Inspect(view).Rule
+		if rule == "" {
+			rule = "-"
+		}
+		fmt.Printf("score %5.1f  rule %-16s %5s  %s\n", score, rule, time.Since(started).Round(100*time.Microsecond), request)
+	}
 	return nil
 }

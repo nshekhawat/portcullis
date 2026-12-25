@@ -538,3 +538,90 @@ func TestRun_RecoversAfterModeFlippedFromOff(t *testing.T) {
 		return len(f.observer.ofKind(EventCycle)) > 0
 	}, time.Second, 5*time.Millisecond, "a cycle must run once the mode flips on, without a restart")
 }
+
+// startRun runs the controller until the test ends.
+func (f *fixture) startRun(t *testing.T) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.controller.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+}
+
+// TestTrigger_RunsACycleEarly checks that an obvious attack does not wait for
+// the next tick, that triggers do not pile up, and that shadow mode, which would
+// change nothing, does not hurry.
+func TestTrigger_RunsACycleEarly(t *testing.T) {
+	f := newFixture(t, ModeShadow)
+	f.controller.opts.Interval = time.Hour
+	f.startRun(t)
+
+	f.controller.Trigger()
+	time.Sleep(3 * earlyDelay)
+	require.Zero(t, f.primary.calls.Load(), "shadow mode waits for the tick")
+
+	require.NoError(t, f.controller.SetMode(ModeEnforce))
+	for range 100 {
+		f.controller.Trigger()
+	}
+	require.Eventually(t, func() bool {
+		_, blocked := f.tiers.Lookup(f.suspect.Identity, f.clk.Now())
+		return blocked
+	}, 3*earlyGap, time.Millisecond)
+	assert.Equal(t, int64(1), f.primary.calls.Load())
+
+	f.controller.Trigger()
+	time.Sleep(earlyGap / 2)
+	assert.Equal(t, int64(1), f.primary.calls.Load(), "early cycles keep their distance")
+}
+
+// TestEarlyCycle_SharesTheBlockAllowance checks that G5's limit on new blocks
+// holds per interval, however many early cycles there are in it.
+func TestEarlyCycle_SharesTheBlockAllowance(t *testing.T) {
+	f := newFixture(t, ModeEnforce)
+	f.controller.opts.Guardrails.MaxNewBlocksPerCycle = 1
+	f.controller.opts.Guardrails.MaxNonNormalFraction = 1
+	next := func(identity string) policy.Tier {
+		suspect := f.suspect
+		suspect.Identity = identity
+		f.controller.opts.Detector = &stubDetector{suspects: []detect.Suspect{suspect}}
+		records := f.controller.cycle(context.Background())
+		require.Len(t, records, 1)
+		return records[0].Applied
+	}
+	assert.Equal(t, policy.TierBlock, next("a"))
+	assert.Equal(t, policy.TierStrict, next("b"), "the allowance is spent")
+
+	f.controller.opts.Detector = &stubDetector{}
+	f.controller.Cycle(context.Background())
+	assert.Equal(t, policy.TierBlock, next("c"), "a regular cycle renews it")
+}
+
+// windowDetector turns every window into a suspect, so a test can see what the
+// controller handed over.
+type windowDetector struct{}
+
+func (windowDetector) Select(windows []signals.IdentityWindow, _ policy.TierStore, _ time.Time) []detect.Suspect {
+	var out []detect.Suspect
+	for i := range windows {
+		out = append(out, detect.Suspect{SuspectID: "s00", Identity: windows[i].Identity, Risk: windows[i].Risk})
+	}
+	return out
+}
+
+func TestCycle_RiskReachesDetectionAndAudit(t *testing.T) {
+	f := newFixture(t, ModeShadow)
+	f.controller.opts.Detector = windowDetector{}
+	f.controller.opts.Risks = func() map[string]float64 {
+		return map[string]float64{f.suspect.Identity: 0.8, "gone": 0.9}
+	}
+	records := f.controller.Cycle(context.Background())
+	require.Len(t, records, 1)
+	assert.InDelta(t, 0.8, records[0].Risk, 1e-9)
+}

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"strings"
@@ -19,7 +20,7 @@ func installedModel(tb testing.TB) *Classifier {
 	if dir == "" {
 		tb.Skip("PORTCULLIS_JUDGMENT_MODEL_DIR is not set; run \"portcullis model pull\" first")
 	}
-	c, err := Load(Options{Dir: dir, Precision: PrecisionDefault})
+	c, err := Load(Options{Dir: dir, Precision: cmp.Or(os.Getenv("PORTCULLIS_JUDGMENT_MODEL_PRECISION"), PrecisionDefault)})
 	require.NoError(tb, err)
 	tb.Cleanup(c.Close)
 	return c

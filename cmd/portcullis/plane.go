@@ -19,11 +19,13 @@ import (
 	"github.com/nshekhawat/portcullis/internal/inspect"
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/judge/mock"
+	"github.com/nshekhawat/portcullis/internal/judge/onnx"
 	"github.com/nshekhawat/portcullis/internal/judge/rules"
 	"github.com/nshekhawat/portcullis/internal/metrics"
 	"github.com/nshekhawat/portcullis/internal/netx"
 	"github.com/nshekhawat/portcullis/internal/policy"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
+	"github.com/nshekhawat/portcullis/internal/scoring"
 	"github.com/nshekhawat/portcullis/internal/signals"
 	"github.com/nshekhawat/portcullis/internal/storage"
 )
@@ -78,11 +80,18 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		return nil, err
 	}
 
-	primary, err := buildJudge(cfg, logger)
+	fallback, err := buildFallbackJudge(cfg, logger)
 	if err != nil {
 		return nil, err
 	}
-	fallback, err := buildFallbackJudge(cfg, logger)
+	// The scorer asks for early cycles and the controller reads its risks. The
+	// first request, and so the first call, only comes once both exist.
+	var ctrl *controller.Controller
+	classifier, err := buildClassifier(ctx, cfg, func() { ctrl.Trigger() }, logger)
+	if err != nil {
+		return nil, err
+	}
+	primary, err := buildJudge(cfg, classifier, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -103,6 +112,8 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		MaxSuspects: cfg.Detection.MaxSuspects,
 		MinScore:    cfg.Detection.MinScore,
 		MinRequests: cfg.Detection.MinRequests,
+		MinRisk:     scoring.SuspectRisk,
+		Interval:    cfg.Detection.Interval,
 		Allowlist:   cfg.Judgment.Guardrails.Allowlist,
 		HardEvidence: detect.HardEvidenceOptions{
 			RPSCeiling:      cfg.Detection.HardEvidence.RPSCeiling,
@@ -113,12 +124,13 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		},
 	})
 
-	ctrl := controller.New(controller.Options{
+	ctrl = controller.New(controller.Options{
 		Mode:        controller.Mode(cfg.Judgment.Mode),
 		Interval:    cfg.Detection.Interval,
 		Judge:       primary,
 		Fallback:    fallback,
 		Timeout:     cfg.Judgment.Timeout,
+		Risks:       classifier.risks(),
 		Detector:    detector,
 		Aggregator:  aggregator,
 		Tiers:       tiers,
@@ -158,7 +170,7 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 		audit:       audit,
 		tierConfigs: tierConfigs,
 		guardrails:  guardrails,
-		guard:       buildGuard(cfg, ctrl, &guardrails, tiers, logger),
+		guard:       buildGuard(cfg, ctrl, &guardrails, tiers, classifier, logger),
 		close: func() {
 			cancel()
 			select {
@@ -166,6 +178,7 @@ func buildPlane(ctx context.Context, cfg *config.Config, logger *zap.Logger) (*p
 			case <-time.After(5 * time.Second):
 				logger.Warn("controller did not stop within 5s")
 			}
+			classifier.close()
 			aggregator.Close()
 			if closeTiers != nil {
 				closeTiers()
@@ -273,12 +286,13 @@ func buildGuardrails(cfg config.JudgmentConfig) (controller.Guardrails, error) {
 // identities an operator pinned to normal (G6) are recorded, never refused.
 func buildGuard(
 	cfg *config.Config, ctrl *controller.Controller, guardrails *controller.Guardrails,
-	tiers policy.TierStore, logger *zap.Logger,
+	tiers policy.TierStore, classifier *classifier, logger *zap.Logger,
 ) *guard.Guard {
 	if !cfg.Inspection.Enabled {
 		return nil
 	}
 	return guard.New(guard.Options{
+		Score: classifier.score(),
 		Inspector: inspect.New(inspect.Options{
 			MaxBodyBytes: cfg.Inspection.MaxBodyBytes,
 			ExemptPaths:  cfg.Inspection.ExemptPaths,
@@ -292,6 +306,9 @@ func buildGuard(
 		},
 		OnFinding: func(identity string, finding inspect.Finding, refused bool) {
 			metrics.DefaultMetrics.RecordFinding(finding.Rule, refused)
+			if refused {
+				ctrl.Trigger()
+			}
 			if finding.Threat.Blockable() {
 				logger.Info("exploit payload",
 					zap.String("identity_hash", controller.LogIdentity(identity)),
@@ -302,7 +319,10 @@ func buildGuard(
 }
 
 // buildJudge constructs the configured primary judge.
-func buildJudge(cfg *config.Config, logger *zap.Logger) (judge.Judge, error) {
+func buildJudge(cfg *config.Config, classifier *classifier, logger *zap.Logger) (judge.Judge, error) {
+	if classifier != nil {
+		return onnx.New(classifier.model.Version(), classifier.scorer.Err), nil
+	}
 	j, err := newJudge(cfg.Judgment.Judge, logger)
 	if err != nil {
 		return nil, fmt.Errorf("judgment.judge: %w", err)

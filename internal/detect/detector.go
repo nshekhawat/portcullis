@@ -72,8 +72,10 @@ type Selector struct {
 
 	// stats holds one rolling rps baseline per identity.
 	stats map[string]*rpsStat
-	// cycle counts Select calls and drives baseline eviction.
-	cycle uint64
+	// cycle counts the Select calls that update baselines and drives their
+	// eviction; sampled is when the last of them was.
+	cycle   uint64
+	sampled time.Time
 }
 
 // Ensure Selector is a Detector.
@@ -114,7 +116,13 @@ func NewDetector(opts Options) *Selector {
 // Identities are then skipped when they have too little traffic, are
 // allowlisted, or carry a manual tier, and the rest are ranked by score.
 func (s *Selector) Select(windows []signals.IdentityWindow, tiers policy.TierStore, now time.Time) []Suspect {
-	s.cycle++
+	// An early cycle, run because something needs judging now, must not age the
+	// baselines or fill them with near-identical samples.
+	sample := s.sampled.IsZero() || now.Sub(s.sampled) >= s.opts.Interval/2
+	if sample {
+		s.cycle++
+		s.sampled = now
+	}
 
 	// The suspect list is kept ranked and bounded as the windows are scanned,
 	// so a cycle never sorts the fleet: a candidate that cannot beat the current
@@ -127,8 +135,11 @@ func (s *Selector) Select(windows []signals.IdentityWindow, tiers policy.TierSto
 			continue
 		}
 
-		base := s.observe(identity, w.RPS(), now)
-		certain := conclusive(w, s.opts.HardEvidence)
+		base := s.baseline(identity)
+		if sample {
+			s.observe(base, w.RPS(), now)
+		}
+		certain := conclusive(w, s.opts.HardEvidence) || w.Risk >= s.opts.MinRisk
 		if w.Requests() < int64(s.opts.MinRequests) && !certain {
 			continue
 		}
@@ -142,7 +153,9 @@ func (s *Selector) Select(windows []signals.IdentityWindow, tiers policy.TierSto
 		}
 		chosen = keepCandidate(chosen, c, windows, s.opts.MaxSuspects)
 	}
-	s.evict()
+	if sample {
+		s.evict()
+	}
 
 	// The campaign is computed over the suspects themselves: a shared prefix
 	// only matters when the identities behind it were suspicious anyway.
@@ -161,6 +174,7 @@ func (s *Selector) Select(windows []signals.IdentityWindow, tiers policy.TierSto
 			Identity:  w.Identity,
 			Score:     c.score,
 			Evidence:  evidenceFlags(w, s.opts.HardEvidence, inCampaign),
+			Risk:      w.Risk,
 			Features:  Features(w, c.baseline, s.opts.HardEvidence.MinAuthAttempts),
 		})
 	}
@@ -198,17 +212,20 @@ func rankCandidates(a, b candidate, windows []signals.IdentityWindow) int {
 	return cmp.Compare(windows[a.index].Identity, windows[b.index].Identity)
 }
 
-// observe folds this cycle's request rate into an identity's baseline, creating
-// it on first sight.
-func (s *Selector) observe(identity string, rps float64, now time.Time) *rpsStat {
+// baseline returns an identity's baseline, creating it on first sight.
+func (s *Selector) baseline(identity string) *rpsStat {
 	stat, ok := s.stats[identity]
 	if !ok {
-		stat = &rpsStat{}
+		stat = &rpsStat{cycle: s.cycle}
 		s.stats[identity] = stat
 	}
+	return stat
+}
+
+// observe folds this cycle's request rate into a baseline.
+func (s *Selector) observe(stat *rpsStat, rps float64, now time.Time) {
 	stat.observe(rps, now, s.opts.BaselineHalfLife)
 	stat.cycle = s.cycle
-	return stat
 }
 
 // evict drops the baselines of identities that have not been seen for several
@@ -261,6 +278,7 @@ func (s *Selector) score(w *signals.IdentityWindow, base *rpsStat) float64 {
 	score += weights.LowTimingCV * timingFeature(w)
 	score += weights.ServerErrorLoop * serverErrorLoopFeature(w)
 	score += weights.Exploit * clampFeature(float64(w.Exploits+w.Tools))
+	score += weights.Risk * clampFeature(w.Risk*featureCeiling)
 	return score
 }
 

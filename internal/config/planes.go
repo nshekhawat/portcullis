@@ -22,6 +22,7 @@ const (
 
 // Judge implementations.
 const (
+	JudgeONNX  = "onnx"
 	JudgeRules = "rules"
 	JudgeMock  = "mock"
 )
@@ -172,7 +173,7 @@ func DefaultDetectionConfig() DetectionConfig {
 func DefaultJudgmentConfig() JudgmentConfig {
 	return JudgmentConfig{
 		Mode:           ModeShadow,
-		Judge:          JudgeRules,
+		Judge:          JudgeONNX,
 		FallbackJudge:  JudgeRules,
 		Timeout:        2 * time.Second,
 		CircuitBreaker: CircuitBreakerConfig{Failures: 3, OpenFor: 30 * time.Second},
@@ -392,6 +393,12 @@ func (c *Config) validatePlanes() error {
 	if c.Judgment.CircuitBreaker.OpenFor <= 0 {
 		return fmt.Errorf("judgment circuit_breaker.open_for must be positive")
 	}
+	if c.Judgment.FallbackJudge == JudgeONNX {
+		return fmt.Errorf("judgment.fallback_judge cannot be %q: a fallback stands in for it, use %q", JudgeONNX, JudgeRules)
+	}
+	if c.Judgment.Judge == JudgeONNX && !c.Inspection.Enabled {
+		return fmt.Errorf("judgment.judge %q needs inspection.enabled: it scores the requests that inspection reads", JudgeONNX)
+	}
 	if !model.ValidPrecision(c.Judgment.Model.Precision) {
 		return fmt.Errorf("judgment model.precision %q must be %q or %q",
 			c.Judgment.Model.Precision, model.PrecisionDefault, model.PrecisionInt8)
@@ -477,12 +484,12 @@ func validateJudgeName(field, name string, allowEmpty bool) error {
 		return fmt.Errorf("%s is required", field)
 	}
 	switch name {
-	case JudgeRules, JudgeMock:
+	case JudgeONNX, JudgeRules, JudgeMock:
 		return nil
 	}
 	if removedJudges[name] {
-		return fmt.Errorf("%s %q was removed in 2.0.0: remote judges are gone, use %q",
-			field, name, JudgeRules)
+		return fmt.Errorf("%s %q was removed in 2.0.0: remote judges are gone, use %q (the local model) or %q",
+			field, name, JudgeONNX, JudgeRules)
 	}
-	return fmt.Errorf("invalid %s %q (want %q or %q)", field, name, JudgeRules, JudgeMock)
+	return fmt.Errorf("invalid %s %q (want %q, %q or %q)", field, name, JudgeONNX, JudgeRules, JudgeMock)
 }

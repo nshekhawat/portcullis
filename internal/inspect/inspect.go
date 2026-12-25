@@ -55,12 +55,20 @@ func New(opts Options) *Inspector {
 // MaxBodyBytes returns the body limit to pass to Capture.
 func (i *Inspector) MaxBodyBytes() int { return i.opts.MaxBodyBytes }
 
+// Exempt reports whether a path is excluded from inspection.
+func (i *Inspector) Exempt(path string) bool {
+	for _, prefix := range i.opts.ExemptPaths {
+		if strings.HasPrefix(path, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 // Inspect returns the strongest finding in a request.
 func (i *Inspector) Inspect(v *View) Finding {
-	for _, prefix := range i.opts.ExemptPaths {
-		if strings.HasPrefix(v.Path, prefix) {
-			return Finding{}
-		}
+	if i.Exempt(v.Path) {
+		return Finding{}
 	}
 
 	var s search

@@ -11,6 +11,7 @@ import (
 	"github.com/nshekhawat/portcullis/internal/judge"
 	"github.com/nshekhawat/portcullis/internal/policy"
 	"github.com/nshekhawat/portcullis/internal/ratelimiter"
+	"github.com/nshekhawat/portcullis/internal/scoring"
 )
 
 func TestConfidenceBand(t *testing.T) {
@@ -123,4 +124,17 @@ func TestRecordFinding(t *testing.T) {
 
 	assert.Equal(t, float64(1), testutil.ToFloat64(m.InspectionFindings.WithLabelValues("sqli_union", "refused")))
 	assert.Equal(t, float64(2), testutil.ToFloat64(m.InspectionFindings.WithLabelValues("sqli_union", "recorded")))
+}
+
+func TestScoringObserver(t *testing.T) {
+	m := newTestMetrics()
+	o := NewScoringObserver(m)
+	o.RecordScored(scoring.ResultClean)
+	o.RecordScored(scoring.ResultDropped)
+	o.RecordScored(scoring.ResultDropped)
+	o.RecordInference(4 * time.Millisecond)
+
+	assert.Equal(t, float64(2), testutil.ToFloat64(m.ModelRequests.WithLabelValues("dropped")))
+	assert.Equal(t, float64(1), testutil.ToFloat64(m.ModelRequests.WithLabelValues("clean")))
+	assert.Equal(t, 1, testutil.CollectAndCount(m.ModelInference))
 }

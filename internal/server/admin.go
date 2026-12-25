@@ -128,7 +128,8 @@ func sortedTierViews(entries map[string]policy.TierEntry) []tierView {
 func observation(g *guard.Guard, identity, resource, path, method, userAgent string, status int, allowed bool) *signals.Observation {
 	threat := signals.ThreatNone
 	if allowed {
-		threat = g.Describe(identity, method, path, userAgent).Threat(status)
+		check := g.Describe(identity, method, path, userAgent)
+		threat = check.Finish(status)
 	}
 	return &signals.Observation{
 		Identity: identity,
